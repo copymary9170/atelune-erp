@@ -16,8 +16,20 @@ export const pct = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : nu
 const calendarioCaracas = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit',
 })
+const fechaHoraSinZona = /^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i
+
 export function fechaContable(instante = new Date()) {
-  if (typeof instante === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(instante)) return instante
+  if (typeof instante === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(instante)) return instante
+    const sinZona = fechaHoraSinZona.exec(instante)
+    if (sinZona) {
+      // Los registros antiguos sin zona expresan una fecha y hora de Caracas.
+      // UTC se usa aquí únicamente para validar el calendario y la hora.
+      const fechaValidada = new Date(instante + 'Z')
+      return Number.isFinite(fechaValidada.getTime()) &&
+        fechaValidada.toISOString().slice(0, 10) === sinZona[1] ? sinZona[1] : null
+    }
+  }
   if (instante == null) return null
   const fecha = new Date(instante)
   if (!Number.isFinite(fecha.getTime())) return null
