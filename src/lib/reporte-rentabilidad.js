@@ -26,10 +26,8 @@ export function fechaEntregaPedido(pedido) {
   // Rechazar fechas imposibles en el origen; Date puede normalizar 30/feb a marzo.
   const prefijo = /^\d{4}-\d{2}-\d{2}/.exec(h.fecha)?.[0]
   if (!prefijo || !fechaValida(prefijo)) return null
-  // Convertir el timestamp al día local igual que Contabilidad y la interfaz.
-  // Esto evita desplazar entregas cerca de medianoche a un mes equivocado.
-  const local = fechaContable(h.fecha)
-  return fechaValida(local) ? local : null
+  const diaCaracas = fechaContable(h.fecha)
+  return fechaValida(diaCaracas) ? diaCaracas : null
 }
 
 function agregar(mapa, clave, nombre, venta, costo, cantidad = 0) {

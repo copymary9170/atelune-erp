@@ -21,14 +21,22 @@ test('rechaza fechas de calendario imposibles y filtros inválidos', () => {
   assert.equal(fechaEntregaPedido(pedido('2026-11-31T10:00:00.000Z')), null)
 })
 
-test('timestamp UTC alrededor de medianoche usa la fecha local, no UTC forzada', () => {
-  const fecha = '2026-11-17T00:30:00.000Z'
-  const d = new Date(fecha)
-  const esperada = [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'),
-    String(d.getDate()).padStart(2,'0')].join('-')
-  assert.equal(fechaEntregaPedido(pedido(fecha)), esperada)
-  const r = reporteRentabilidad([pedido(fecha)], {desde:esperada, hasta:esperada})
-  assert.equal(r.evaluados, 1)
+test('rentabilidad filtra por el día de Caracas y conserva el timestamp de auditoría', () => {
+  const casos = [
+    ['2026-12-01T00:30:00.000Z', '2026-11-30'],
+    ['2026-12-01T04:00:00.000Z', '2026-12-01'],
+    ['2026-12-01T01:30:00+01:00', '2026-11-30'],
+    ['2026-12-01T00:30:00', '2026-12-01'],
+  ]
+
+  for (const [fecha, dia] of casos) {
+    const entregado = pedido(fecha)
+    assert.equal(fechaEntregaPedido(entregado), dia)
+    const reporte = reporteRentabilidad([entregado], { desde: dia, hasta: dia })
+    assert.equal(reporte.evaluados, 1)
+    assert.equal(reporte.porMes[0].clave, dia.slice(0, 7))
+    assert.equal(entregado.historial[0].fecha, fecha)
+  }
 })
 
 test('CSV escapa fórmulas, incluso tras espacios o tabulaciones', () => {
