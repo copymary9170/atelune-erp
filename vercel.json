@@ -8,5 +8,8 @@
       "path": "/api/cron-tasas",
       "schedule": "0 22 * * *"
     }
+  ],
+  "rewrites": [
+    { "source": "/reventa", "destination": "/index.html" }
   ]
 }
