@@ -4,14 +4,17 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db, registrarVentaReventa } from '../db.js'
 import { Campo, Selector, useConfig } from '../components/ui.jsx'
 import { prepararVentaInventario } from '../lib/venta-inventario.js'
-import { hoy, usd, num } from '../lib/format.js'
+import { equivalenteBs } from '../lib/pagos.js'
+import { hoy, usd, bs, num } from '../lib/format.js'
+import TasaOperacion from '../components/TasaOperacion.jsx'
 
 export default function Reventa() {
   const config = useConfig()
   const productos = useLiveQuery(() => db.productos.orderBy('nombre').toArray(), [], [])
   const ventas = useLiveQuery(() => db.pedidos.filter(p => p.origen === 'reventa_directa').toArray(), [], [])
   const [margen, setMargen] = useState(null)
-  const [venta, setVenta] = useState({ productoId: '', unidadVenta: 'uso', cantidad: null, cliente: '', fecha: hoy() })
+  const [venta, setVenta] = useState({ productoId: '', unidadVenta: 'uso', cantidad: null, cliente: '', fecha: hoy(),
+    tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
   const [mensaje, setMensaje] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const margenActual = margen ?? config.margenReventaPct ?? 40
@@ -35,7 +38,8 @@ export default function Reventa() {
     setOcupado(true)
     try {
       const { id, numero } = await registrarVentaReventa(venta)
-      setVenta({ productoId: '', unidadVenta: 'uso', cantidad: null, cliente: '', fecha: hoy() })
+      setVenta({ productoId: '', unidadVenta: 'uso', cantidad: null, cliente: '', fecha: hoy(),
+        tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
       setMensaje(<>Venta registrada como <Link to={'/pedidos/' + id}>pedido #{numero}</Link>. Abre el pedido para registrar el cobro.</>)
     } catch (error) { setMensaje(error.message) }
     finally { setOcupado(false) }
@@ -67,16 +71,22 @@ export default function Reventa() {
           ...(Number(seleccionado.factor) > 1 ? [{value:'compra',label:seleccionado.unidadCompra || 'paquete'}] : [])]} />}
       <Campo label={`Cantidad (${venta.unidadVenta === 'compra' ? seleccionado?.unidadCompra || 'paquetes' : seleccionado?.unidadUso || 'unidades'})`} tipo="number" valor={venta.cantidad} onCambio={v => setVenta(x => ({...x,cantidad:v}))} />
       <Campo label="Cliente (opcional)" valor={venta.cliente} onCambio={v => setVenta(x => ({...x,cliente:v}))} />
-      <Campo label="Fecha" tipo="date" valor={venta.fecha} onCambio={v => setVenta(x => ({...x,fecha:v}))} />
+      <Campo label="Fecha" tipo="date" valor={venta.fecha} onCambio={v => setVenta(x => ({...x,fecha:v,tasa:null,tasaDetalle:null,tasaBorrador:{}}))} />
     </div>
-      {precio && <p>Precio por {precio.unidad}: <strong>{usd(precio.precioUnitario)}</strong> · Venta: <strong>{usd(precio.total)}</strong> · Ganancia estimada: {usd(precio.total - precio.costoTotal)} · Salen {num(precio.unidadesUso)} {seleccionado.unidadUso} del inventario.</p>}
-      <button onClick={guardarVenta} disabled={ocupado || !precio || precio.unidadesUso > Number(seleccionado.stock)}>Registrar venta</button>
-      <p className="ayuda">Descuenta inventario y crea un pedido entregado. El cobro se registra desde el pedido.</p>
+      <TasaOperacion valor={venta} fecha={venta.fecha} montoUsd={precio?.total} opcional={false}
+        onCambio={cambios => setVenta(x => ({...x,...cambios}))} />
+      {precio && <p>Precio por {precio.unidad}: <strong>{usd(precio.precioUnitario)}</strong>
+        {equivalenteBs(precio.precioUnitario, venta.tasa) != null && <> / <strong>{bs(equivalenteBs(precio.precioUnitario, venta.tasa))}</strong></>}
+        {' · '}Venta: <strong>{usd(precio.total)}</strong>
+        {equivalenteBs(precio.total, venta.tasa) != null && <> / <strong>{bs(equivalenteBs(precio.total, venta.tasa))}</strong></>}
+        {' · '}Ganancia estimada: {usd(precio.total - precio.costoTotal)} · Salen {num(precio.unidadesUso)} {seleccionado.unidadUso} del inventario.</p>}
+      <button onClick={guardarVenta} disabled={ocupado || !precio || !(Number(venta.tasa) > 0) || precio.unidadesUso > Number(seleccionado.stock)}>Registrar venta</button>
+      <p className="ayuda">La tasa elegida queda guardada con la venta. El cobro se registra desde el pedido y puede usar la tasa efectiva del pago.</p>
     </div>
     <div className="tarjeta"><h2>Ventas al detal registradas</h2><div className="tabla-scroll"><table>
-      <thead><tr><th>Fecha</th><th>Artículo</th><th>Cliente</th><th className="num">Venta</th><th className="num">Ganancia estimada</th><th></th></tr></thead>
+      <thead><tr><th>Fecha</th><th>Artículo</th><th>Cliente</th><th className="num">Venta USD / Bs</th><th className="num">Ganancia estimada</th><th></th></tr></thead>
       <tbody>{[...ventas].reverse().map(v => <tr key={v.id}><td>{v.fecha}</td><td>{v.items?.[0]?.descripcion}</td><td>{v.cliente || '—'}</td>
-        <td className="num">{usd(v.total)}</td><td className="num">{usd(v.ganancia)}</td><td><Link to={'/pedidos/' + v.id}>Ver y cobrar</Link></td></tr>)}
+        <td className="num">{usd(v.total)}{v.totalBs != null && <> / {bs(v.totalBs)}</>}</td><td className="num">{usd(v.ganancia)}</td><td><Link to={'/pedidos/' + v.id}>Ver y cobrar</Link></td></tr>)}
         {!ventas.length && <tr><td colSpan={6}>Todavía no hay ventas al detal.</td></tr>}</tbody></table></div>
     </div>
     {mensaje && <p role="status" className="tarjeta">{mensaje}</p>}
