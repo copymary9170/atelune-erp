@@ -108,6 +108,7 @@ export const CONFIG_INICIAL = {
     { nombre: 'Transferencia', comisionPct: null },
   ],
   lineas: LINEAS_INICIALES.map((nombre, i) => ({ id: i + 1, nombre, margenPct: null })),
+  margenReventaPct: 40,
   ultimoRespaldo: null,
 }
 
@@ -497,7 +498,7 @@ export async function cambiarEstadoPedido(id, estado, { devolverInventario = fal
     }
     if (estado === 'cancelado' && descontado && devolverInventario) {
       // Solo devuelve el material recuperado físicamente y confirmado por la usuaria.
-      const salidas = await db.movimientos.where('pedidoId').equals(id).filter((m) => m.tipo === 'salida' && !m.devuelto && (m.origen === 'consumo_produccion' || (!m.origen && m.nota === 'Consumo de producción' && m.referencia === ref))).toArray()
+      const salidas = await db.movimientos.where('pedidoId').equals(id).filter((m) => m.tipo === 'salida' && !m.devuelto && (m.origen === 'consumo_produccion' || m.origen === 'venta_reventa' || (!m.origen && m.nota === 'Consumo de producción' && m.referencia === ref))).toArray()
       for (const m of salidas) {
         if (await db.productos.get(m.productoId))
           await registrarMovimiento({ productoId: m.productoId, tipo: 'entrada', cantidad: m.cantidad, costoUnitario: m.costoUnitario, fecha: dia, registradoEn, referencia: ref, nota: 'Devolución por cancelación', pedidoId: id, origen: 'reversion_consumo' })
@@ -576,5 +577,75 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
         })
       }
     }
+  })
+}
+
+/** Compra directa de reventa: crea artículos nuevos dentro de la misma operación. */
+export async function registrarCompraReventa({ articulos, proveedorId, proveedorNombre, margenPct, ...compra }) {
+  if (!Array.isArray(articulos) || !articulos.length) throw new Error('Agrega al menos un artículo.')
+  const nombres = articulos.map(a => a.nombre?.trim())
+  if (articulos.some((a, i) => !a.productoId && !nombres[i])) throw new Error('Escribe el nombre de cada artículo nuevo.')
+  if (articulos.some(a => !Number.isFinite(Number(a.cantidad)) || Number(a.cantidad) <= 0 || !Number.isInteger(Number(a.cantidad))))
+    throw new Error('La cantidad debe ser un número entero mayor que cero.')
+  // Comprobar factura y tasa antes de abrir la transacción.
+  calcularCompra({ ...compra, importes: articulos.map(a => a.importeFactura) })
+  if (!(Number(margenPct) > 0 && Number(margenPct) < 100)) throw new Error('Configura un margen de reventa entre 0 y 100 %.')
+  return db.transaction('rw', db.productos, db.movimientos, db.proveedores, async () => {
+    let proveedor = proveedorId ? Number(proveedorId) : null
+    if (!proveedor && proveedorNombre?.trim()) {
+      const nombre = proveedorNombre.trim()
+      const existente = (await db.proveedores.toArray()).find(p => p.nombre.trim().toLowerCase() === nombre.toLowerCase())
+      proveedor = existente?.id ?? await db.proveedores.add({ nombre })
+    }
+    const existentes = await db.productos.toArray()
+    const usados = new Set()
+    const nombresNuevos = new Set()
+    const lineas = []
+    for (const a of articulos) {
+      const nombre = a.nombre?.trim()
+      let producto = a.productoId ? await db.productos.get(Number(a.productoId)) : null
+      if (a.productoId && (!producto || producto.tipo !== 'reventa')) throw new Error('Selecciona un producto de reventa válido.')
+      if (!producto) {
+        if (existentes.some(p => p.nombre.trim().toLowerCase() === nombre.toLowerCase()) || nombresNuevos.has(nombre.toLowerCase()))
+          throw new Error(`«${nombre}» ya existe. Elígelo de la lista para sumar existencias.`)
+        nombresNuevos.add(nombre.toLowerCase())
+        const id = await db.productos.add({ nombre, tipo: 'reventa', unidadCompra: 'unidad', unidadUso: 'unidad',
+          factor: 1, stock: 0, costoPromedio: 0, lineaId: 1 })
+        producto = { id }
+      }
+      if (usados.has(producto.id)) throw new Error('Agrupa el mismo artículo en un solo renglón.')
+      usados.add(producto.id)
+      lineas.push({ productoId: producto.id, cantidadUso: Number(a.cantidad), importeFactura: a.importeFactura })
+    }
+    await registrarCompra({ ...compra, proveedorId: proveedor, lineas,
+      margenesDetal: Object.fromEntries(lineas.map(l => [l.productoId, margenPct])) })
+  })
+}
+
+/** Venta de mostrador: reutiliza pedidos, cartera, contabilidad y kardex. */
+export async function registrarVentaReventa({ productoId, cantidad, fecha, cliente = '' }) {
+  validarFechaOperacion(fecha)
+  if (!Number.isSafeInteger(Number(cantidad)) || Number(cantidad) <= 0) throw new Error('Indica una cantidad entera mayor que cero.')
+  return db.transaction('rw', db.pedidos, db.productos, db.movimientos, async () => {
+    const producto = await db.productos.get(Number(productoId))
+    if (producto?.tipo !== 'reventa' || !(Number(producto.precioVenta) > 0))
+      throw new Error('Este producto no tiene precio de reventa disponible.')
+    if (Number(producto.stock) < Number(cantidad)) throw new Error('No hay suficientes unidades en inventario.')
+    const ultimo = await db.pedidos.orderBy('numero').last()
+    const numero = (ultimo?.numero ?? 0) + 1
+    const registradoEn = new Date().toISOString()
+    const total = redondear(Number(producto.precioVenta) * Number(cantidad))
+    const costo = redondear(Number(producto.costoPromedio) * Number(cantidad))
+    const id = await db.pedidos.add({ numero, fecha, fechaEntrega: fecha, estado: 'entregado',
+      cotizacionId: null, cliente: cliente.trim(), clienteId: null, origen: 'reventa_directa',
+      items: [{ descripcion: producto.nombre, cantidad: Number(cantidad), lineaId: producto.lineaId || 1,
+        materiales: [] }], precios: [{ precio: total, precioUnitario: Number(producto.precioVenta), costo }],
+      total, subtotal: total, envio: 0, comision: 0, iva: 0, costoTotal: costo,
+      ganancia: redondear(total - costo), abonos: [], inventarioDescontado: true,
+      historial: [{ fecha: registradoEn, fechaContable: fecha, estado: 'entregado' }] })
+    await registrarMovimiento({ productoId: producto.id, tipo: 'salida', cantidad: Number(cantidad),
+      fecha, registradoEn, referencia: codigoPedido(numero), nota: 'Venta directa de reventa', pedidoId: id,
+      origen: 'venta_reventa' })
+    return { id, numero }
   })
 }
