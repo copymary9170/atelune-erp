@@ -582,9 +582,11 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
 }
 
 /** Venta de mostrador: reutiliza pedidos, cartera, contabilidad y kardex. */
-export async function registrarVentaReventa({ productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '' }) {
+export async function registrarVentaReventa({ productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '', tasa, tasaDetalle }) {
   validarFechaOperacion(fecha)
   if (!Number.isSafeInteger(Number(cantidad)) || Number(cantidad) <= 0) throw new Error('Indica una cantidad entera mayor que cero.')
+  if (!Number.isFinite(Number(tasa)) || !(Number(tasa) > 0))
+    throw new Error('Selecciona una tasa válida para mostrar el precio en bolívares.')
   return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.config, async () => {
     const producto = await db.productos.get(Number(productoId))
     if (!producto || !(Number(producto.costoPromedio) > 0))
@@ -598,11 +600,15 @@ export async function registrarVentaReventa({ productoId, cantidad, unidadVenta 
     const registradoEn = new Date().toISOString()
     const total = venta.total
     const costo = redondear(venta.costoTotal)
+    const totalBs = equivalenteBs(total, tasa)
+    const precioUnitarioBs = equivalenteBs(venta.precioUnitario, tasa)
+    if (totalBs == null || precioUnitarioBs == null) throw new Error('La conversión a bolívares excede el importe permitido.')
     const id = await db.pedidos.add({ numero, fecha, fechaEntrega: fecha, estado: 'entregado',
       cotizacionId: null, cliente: cliente.trim(), clienteId: null, origen: 'reventa_directa',
       items: [{ descripcion: producto.nombre + ' (' + venta.unidad + ')', cantidad: venta.cantidad, lineaId: producto.lineaId || 1,
         materiales: [] }], precios: [{ precio: total, precioUnitario: venta.precioUnitario, costo }],
       total, subtotal: total, envio: 0, comision: 0, iva: 0, costoTotal: costo,
+      totalBs, precioUnitarioBs, tasa: Number(tasa), tasaDetalle: detalleTasaOperacion(tasa, fecha, tasaDetalle),
       ganancia: redondear(total - costo), abonos: [], inventarioDescontado: true,
       historial: [{ fecha: registradoEn, fechaContable: fecha, estado: 'entregado' }] })
     await registrarMovimiento({ productoId: producto.id, tipo: 'salida', cantidad: venta.unidadesUso,
