@@ -9,6 +9,7 @@ import { resumenSaldoPedido } from './lib/cuentas-cobrar.js'
 import { borradorCotizacion, calcularCotizacionRapida } from './lib/cotizaciones.js'
 import { calcularCompra } from './lib/compras.js'
 import { sugerirPrecioDetal } from './lib/precio-detal.js'
+import { prepararVentaInventario } from './lib/venta-inventario.js'
 import { fechaContable, hoy } from './lib/format.js'
 
 // Base de datos local (IndexedDB, dentro del navegador).
@@ -581,30 +582,30 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
 }
 
 /** Venta de mostrador: reutiliza pedidos, cartera, contabilidad y kardex. */
-export async function registrarVentaReventa({ productoId, cantidad, fecha, cliente = '' }) {
+export async function registrarVentaReventa({ productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '' }) {
   validarFechaOperacion(fecha)
   if (!Number.isSafeInteger(Number(cantidad)) || Number(cantidad) <= 0) throw new Error('Indica una cantidad entera mayor que cero.')
   return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.config, async () => {
     const producto = await db.productos.get(Number(productoId))
-    if (producto?.tipo !== 'reventa' || !(Number(producto.costoPromedio) > 0))
-      throw new Error('El producto de reventa debe tener un costo registrado en Inventario.')
-    if (Number(producto.stock) < Number(cantidad)) throw new Error('No hay suficientes unidades en inventario.')
+    if (!producto || !(Number(producto.costoPromedio) > 0))
+      throw new Error('El artículo debe tener un costo registrado en Inventario.')
     const config = await getConfig()
-    const precioDetal = sugerirPrecioDetal(producto.costoPromedio, 1, config.margenReventaPct ?? 40)
-    if (!precioDetal) throw new Error('Configura un margen de reventa válido.')
+    const venta = prepararVentaInventario(producto, cantidad, unidadVenta, config.margenReventaPct ?? 40)
+    if (!venta) throw new Error('Revisa la cantidad, la unidad y el margen de venta.')
+    if (Number(producto.stock) < venta.unidadesUso) throw new Error('No hay suficientes unidades en inventario.')
     const ultimo = await db.pedidos.orderBy('numero').last()
     const numero = (ultimo?.numero ?? 0) + 1
     const registradoEn = new Date().toISOString()
-    const total = redondear(precioDetal.precioUnitario * Number(cantidad))
-    const costo = redondear(Number(producto.costoPromedio) * Number(cantidad))
+    const total = venta.total
+    const costo = redondear(venta.costoTotal)
     const id = await db.pedidos.add({ numero, fecha, fechaEntrega: fecha, estado: 'entregado',
       cotizacionId: null, cliente: cliente.trim(), clienteId: null, origen: 'reventa_directa',
-      items: [{ descripcion: producto.nombre, cantidad: Number(cantidad), lineaId: producto.lineaId || 1,
-        materiales: [] }], precios: [{ precio: total, precioUnitario: precioDetal.precioUnitario, costo }],
+      items: [{ descripcion: producto.nombre + ' (' + venta.unidad + ')', cantidad: venta.cantidad, lineaId: producto.lineaId || 1,
+        materiales: [] }], precios: [{ precio: total, precioUnitario: venta.precioUnitario, costo }],
       total, subtotal: total, envio: 0, comision: 0, iva: 0, costoTotal: costo,
       ganancia: redondear(total - costo), abonos: [], inventarioDescontado: true,
       historial: [{ fecha: registradoEn, fechaContable: fecha, estado: 'entregado' }] })
-    await registrarMovimiento({ productoId: producto.id, tipo: 'salida', cantidad: Number(cantidad),
+    await registrarMovimiento({ productoId: producto.id, tipo: 'salida', cantidad: venta.unidadesUso,
       fecha, registradoEn, referencia: codigoPedido(numero), nota: 'Venta directa de reventa', pedidoId: id,
       origen: 'venta_reventa' })
     return { id, numero }
