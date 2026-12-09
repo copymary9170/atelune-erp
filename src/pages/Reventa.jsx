@@ -3,25 +3,24 @@ import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, registrarVentaReventa } from '../db.js'
 import { Campo, Selector, useConfig } from '../components/ui.jsx'
-import { sugerirPrecioDetal } from '../lib/precio-detal.js'
+import { prepararVentaInventario } from '../lib/venta-inventario.js'
 import { hoy, usd, num } from '../lib/format.js'
 
 export default function Reventa() {
   const config = useConfig()
-  const productos = useLiveQuery(() => db.productos.where('tipo').equals('reventa').toArray(), [], [])
+  const productos = useLiveQuery(() => db.productos.orderBy('nombre').toArray(), [], [])
   const ventas = useLiveQuery(() => db.pedidos.filter(p => p.origen === 'reventa_directa').toArray(), [], [])
   const [margen, setMargen] = useState(null)
-  const [venta, setVenta] = useState({ productoId: '', cantidad: null, cliente: '', fecha: hoy() })
+  const [venta, setVenta] = useState({ productoId: '', unidadVenta: 'uso', cantidad: null, cliente: '', fecha: hoy() })
   const [mensaje, setMensaje] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const margenActual = margen ?? config.margenReventaPct ?? 40
   const margenGuardado = config.margenReventaPct ?? 40
   const cambioPendiente = Number(margenActual) !== Number(margenGuardado)
-  const propuesta = p => p && Number(p.costoPromedio) > 0
-    ? sugerirPrecioDetal(p.costoPromedio, 1, margenGuardado) : null
+  const propuesta = p => prepararVentaInventario(p, 1, 'uso', margenGuardado)
   const seleccionado = productos.find(p => p.id === Number(venta.productoId))
-  const precio = propuesta(seleccionado)
   const cantidad = Number(venta.cantidad)
+  const precio = prepararVentaInventario(seleccionado, cantidad, venta.unidadVenta, margenGuardado)
 
   async function guardarMargen() {
     if (!(Number(margenActual) > 0 && Number(margenActual) < 100)) return setMensaje('El margen debe estar entre 0 y 100 %.')
@@ -36,7 +35,7 @@ export default function Reventa() {
     setOcupado(true)
     try {
       const { id, numero } = await registrarVentaReventa(venta)
-      setVenta({ productoId: '', cantidad: null, cliente: '', fecha: hoy() })
+      setVenta({ productoId: '', unidadVenta: 'uso', cantidad: null, cliente: '', fecha: hoy() })
       setMensaje(<>Venta registrada como <Link to={'/pedidos/' + id}>pedido #{numero}</Link>. Abre el pedido para registrar el cobro.</>)
     } catch (error) { setMensaje(error.message) }
     finally { setOcupado(false) }
@@ -44,7 +43,7 @@ export default function Reventa() {
 
   return <>
     <div className="encabezado"><div><h1>Venta al detal</h1>
-      <p>Las compras, proveedores, delivery y existencias se registran en <Link to="/inventario">Inventario</Link>. Este módulo lee esos datos para calcular y registrar la venta.</p></div></div>
+      <p>Las compras, proveedores, delivery y existencias se registran en <Link to="/inventario">Inventario</Link>. Puedes vender cualquiera de sus artículos, incluso papel bond usado también para impresión.</p></div></div>
     <div className="tarjeta"><h2>Margen de reventa</h2>
       <div className="fila"><Campo label="Margen sobre el precio de venta (%)" tipo="number" valor={margenActual} onCambio={setMargen} />
         <div className="campo auto"><label>&nbsp;</label><button className="sec" onClick={guardarMargen}>Guardar margen</button></div></div>
@@ -58,17 +57,20 @@ export default function Reventa() {
         <td className="num">{Number(p.costoPromedio) > 0 ? usd(p.costoPromedio) : 'Sin costo registrado'}</td>
         <td className="num">{s ? usd(s.precioUnitario) : 'Pendiente'}</td>
         <td className="num">{s ? usd(s.gananciaUnitario) : '—'}</td></tr> })}
-        {!productos.length && <tr><td colSpan={5}>Todavía no hay artículos de reventa. Registra la compra en Inventario.</td></tr>}</tbody></table></div>
+        {!productos.length && <tr><td colSpan={5}>Todavía no hay artículos. Registra la compra en Inventario.</td></tr>}</tbody></table></div>
     </div>
     <div className="tarjeta"><h2>Registrar venta</h2><div className="fila">
-      <Selector label="Artículo de Inventario" valor={venta.productoId} vacio="Elegir artículo" onCambio={v => setVenta(x => ({...x,productoId:v}))}
-        opciones={productos.map(p => ({ value:p.id, label:`${p.nombre} · ${num(p.stock)} disponibles` }))} />
-      <Campo label="Unidades vendidas" tipo="number" valor={venta.cantidad} onCambio={v => setVenta(x => ({...x,cantidad:v}))} />
+      <Selector label="Artículo de Inventario" valor={venta.productoId} vacio="Elegir artículo" onCambio={v => setVenta(x => ({...x,productoId:v,unidadVenta:'uso'}))}
+        opciones={productos.map(p => ({ value:p.id, label:`${p.nombre} · ${num(p.stock)} ${p.unidadUso} disponibles` }))} />
+      {seleccionado && <Selector label="Vender por" valor={venta.unidadVenta} onCambio={v => setVenta(x => ({...x,unidadVenta:v}))}
+        opciones={[{value:'uso',label:seleccionado.unidadUso || 'unidad'},
+          ...(Number(seleccionado.factor) > 1 ? [{value:'compra',label:seleccionado.unidadCompra || 'paquete'}] : [])]} />}
+      <Campo label={`Cantidad (${venta.unidadVenta === 'compra' ? seleccionado?.unidadCompra || 'paquetes' : seleccionado?.unidadUso || 'unidades'})`} tipo="number" valor={venta.cantidad} onCambio={v => setVenta(x => ({...x,cantidad:v}))} />
       <Campo label="Cliente (opcional)" valor={venta.cliente} onCambio={v => setVenta(x => ({...x,cliente:v}))} />
       <Campo label="Fecha" tipo="date" valor={venta.fecha} onCambio={v => setVenta(x => ({...x,fecha:v}))} />
     </div>
-      {precio && cantidad > 0 && <p>Precio por unidad: <strong>{usd(precio.precioUnitario)}</strong> · Venta: <strong>{usd(precio.precioUnitario * cantidad)}</strong> · Ganancia estimada: {usd((precio.precioUnitario - seleccionado.costoPromedio) * cantidad)}</p>}
-      <button onClick={guardarVenta} disabled={ocupado || !precio || !(cantidad > 0)}>Registrar venta</button>
+      {precio && <p>Precio por {precio.unidad}: <strong>{usd(precio.precioUnitario)}</strong> · Venta: <strong>{usd(precio.total)}</strong> · Ganancia estimada: {usd(precio.total - precio.costoTotal)} · Salen {num(precio.unidadesUso)} {seleccionado.unidadUso} del inventario.</p>}
+      <button onClick={guardarVenta} disabled={ocupado || !precio || precio.unidadesUso > Number(seleccionado.stock)}>Registrar venta</button>
       <p className="ayuda">Descuenta inventario y crea un pedido entregado. El cobro se registra desde el pedido.</p>
     </div>
     <div className="tarjeta"><h2>Ventas al detal registradas</h2><div className="tabla-scroll"><table>
