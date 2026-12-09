@@ -59,6 +59,7 @@ Aplicación web para administrar Atelune: papelería creativa, impresión, impre
 ### Etapa 6: compras con delivery
 
 - **Registrar compra** (Inventario): varios materiales en una sola compra; el delivery se reparte entre ellos (según lo pagado o en partes iguales) y queda dentro del costo por unidad.
+- Para artículos de **reventa**, la compra muestra un precio al detal calculado con el costo promedio resultante (incluido el delivery) y el margen de su línea de servicio en Configuración. Indica venta y ganancia estimadas del lote. Al registrar la compra actualiza el precio de venta del producto. Si la línea no tiene un margen válido, no propone ni cambia el precio.
 
 ### Etapa 7: tinta desde archivo e interfaz
 

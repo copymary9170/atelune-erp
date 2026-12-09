@@ -4,6 +4,7 @@ import { db, registrarMovimiento, registrarCompra, TIPOS_PRODUCTO, UNIDADES } fr
 import { Campo, Modal, Selector, SelectorPago, useConfig } from '../components/ui.jsx'
 import { n } from '../lib/calc.js'
 import { calcularCompra, centavosFactura, requiereMonedaPago } from '../lib/compras.js'
+import { sugerirPrecioDetal } from '../lib/precio-detal.js'
 import { equivalenteBs, monedaMetodoPago } from '../lib/pagos.js'
 import { TIPOS_TASA } from '../lib/tasas-multiples.js'
 import TasaOperacion from '../components/TasaOperacion.jsx'
@@ -315,6 +316,7 @@ function CompraForm({ productos, config, onCerrar }) {
   }
   const prod = (l) => productos.find((p) => p.id === Number(l.productoId))
   const cantUso = (l) => { const p = prod(l); return p ? n(l.cantidad) * (l.unidad === 'compra' ? n(p.factor) || 1 : 1) : 0 }
+  const margenProducto = (p) => config.lineas?.find(x => x.id === Number(p?.lineaId))?.margenPct
   const monedaPagoFija = monedaMetodoPago(c.pagadoCon)
   const requiereTasa = c.monedaFactura === 'Bs' || (monedaPagoFija || c.monedaPago) === 'Bs'
   let calculo, errorCalculo
@@ -337,6 +339,9 @@ function CompraForm({ productos, config, onCerrar }) {
         proveedorId: c.proveedorId ? Number(c.proveedorId) : null,
         pagadoCon: c.pagadoCon || null,
         lineas: lineas.map(l => ({ productoId: Number(l.productoId), cantidadUso: cantUso(l), importeFactura: l.costo })),
+        margenesDetal: Object.fromEntries(lineas.filter(l => prod(l)?.tipo === 'reventa' &&
+          margenProducto(prod(l)) != null && margenProducto(prod(l)) !== '')
+          .map(l => [Number(l.productoId), margenProducto(prod(l))])),
       })
       onCerrar()
     } catch (error) {
@@ -355,9 +360,16 @@ function CompraForm({ productos, config, onCerrar }) {
         <Selector label="Moneda de la factura" valor={c.monedaFactura} onCambio={v => set('monedaFactura', v)} opciones={monedas} />
       </div>
       <div className="subtabla">
-        <h4>Materiales comprados</h4>
+        <h4>Artículos comprados</h4>
         {lineas.map((l, i) => {
           const p = prod(l)
+          const costoLote = calculo?.lineas[i]?.costoTotalUsd
+          const cantidadLote = cantUso(l)
+          const stockPrevio = Math.max(0, n(p?.stock))
+          const costoPromedioNuevo = p && cantidadLote > 0 && costoLote != null
+            ? (stockPrevio * n(p.costoPromedio) + costoLote) / (stockPrevio + cantidadLote) : null
+          const propuesta = p?.tipo === 'reventa' && costoPromedioNuevo != null
+            ? sugerirPrecioDetal(costoPromedioNuevo, 1, margenProducto(p)) : null
           return (
             <div className="fila" key={i}>
               <Selector label="Producto" valor={l.productoId} onCambio={(v) => setLinea(i, 'productoId', v)} vacio="Elegir…"
@@ -372,6 +384,13 @@ function CompraForm({ productos, config, onCerrar }) {
                   <><strong>{usd(calculo.lineas[i].costoTotalUsd)}</strong> costo en USD<br />
                     ${num(calculo.lineas[i].costoTotalUsd / cantUso(l), 4)} por {p.unidadUso}
                     {calculo.lineas[i].delivery > 0 && <><br />Incluye {importe(calculo.lineas[i].delivery, c.monedaFactura)} de delivery</>}
+                    {p.tipo === 'reventa' && (propuesta
+                      ? <><br />Costo promedio tras comprar: {usd(costoPromedioNuevo)} / {p.unidadUso}
+                        <br /><strong>Detal sugerido: {usd(propuesta.precioUnitario)} / {p.unidadUso}</strong>
+                        <br />Venta del lote: {usd(propuesta.precioUnitario * cantidadLote)}
+                        <br />Ganancia estimada del lote: {usd((propuesta.precioUnitario - costoPromedioNuevo) * cantidadLote)}
+                        <br />Margen real: {num(propuesta.margenRealPct, 2)} %</>
+                      : <><br /><span className="pendiente">Configura el margen de su línea para calcular la venta al detal.</span></>)}
                   </>
                 )}
               </div>
