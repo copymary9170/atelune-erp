@@ -8,6 +8,7 @@ import { Logo, Marca } from './components/ui.jsx'
 import Inicio from './pages/Inicio.jsx'
 import Agenda from './pages/Agenda.jsx'
 import Inventario from './pages/Inventario.jsx'
+import Reventa from './pages/Reventa.jsx'
 import Activos from './pages/Activos.jsx'
 import Cotizaciones from './pages/Cotizaciones.jsx'
 import CotizacionEditor from './pages/CotizacionEditor.jsx'
@@ -27,6 +28,7 @@ import Reparto from './pages/Reparto.jsx'
 const MENU = [
   { to: '/', icono: 'M3 11l9-8 9 8M5 10v10h14V10', label: 'Inicio', end: true },
   { seccion: 'Ventas' },
+  { to: '/reventa', icono: 'M3 7h18M5 7v14h14V7M8 3h8M9 12h6M9 16h6', label: 'Compra y venta al detal' },
   { to: '/cotizaciones', icono: 'M6 2h9l5 5v15H6zM14 2v6h6M9 13h6M9 17h6', label: 'Cotizaciones' },
   { to: '/agenda', icono: 'M8 2v4M16 2v4M3 10h18M4 5h16v16H4zM8 15l3 3 5-5', label: 'Agenda del taller' },
   { to: '/pedidos', icono: 'M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10', label: 'Pedidos y producción' },
@@ -176,6 +178,7 @@ function Interfaz() {
         <Routes>
           <Route path="/" element={<Inicio />} />
           <Route path="/inventario" element={<Inventario />} />
+          <Route path="/reventa" element={<Reventa />} />
           <Route path="/activos" element={<Activos />} />
           <Route path="/cotizaciones" element={<Cotizaciones />} />
           <Route path="/cotizaciones/:id" element={<CotizacionEditor />} />

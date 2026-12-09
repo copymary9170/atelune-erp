@@ -316,7 +316,7 @@ function CompraForm({ productos, config, onCerrar }) {
   }
   const prod = (l) => productos.find((p) => p.id === Number(l.productoId))
   const cantUso = (l) => { const p = prod(l); return p ? n(l.cantidad) * (l.unidad === 'compra' ? n(p.factor) || 1 : 1) : 0 }
-  const margenProducto = (p) => config.lineas?.find(x => x.id === Number(p?.lineaId))?.margenPct
+  const margenProducto = (p) => config.margenReventaPct ?? config.lineas?.find(x => x.id === Number(p?.lineaId))?.margenPct
   const monedaPagoFija = monedaMetodoPago(c.pagadoCon)
   const requiereTasa = c.monedaFactura === 'Bs' || (monedaPagoFija || c.monedaPago) === 'Bs'
   let calculo, errorCalculo
