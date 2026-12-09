@@ -8,6 +8,7 @@ import { calcularCobro } from './lib/cobros.js'
 import { resumenSaldoPedido } from './lib/cuentas-cobrar.js'
 import { borradorCotizacion, calcularCotizacionRapida } from './lib/cotizaciones.js'
 import { calcularCompra } from './lib/compras.js'
+import { sugerirPrecioDetal } from './lib/precio-detal.js'
 import { fechaContable, hoy } from './lib/format.js'
 
 // Base de datos local (IndexedDB, dentro del navegador).
@@ -552,7 +553,7 @@ export async function agregarDatos(datos) {
 // ---------- Compra de varios materiales ----------
 /** Cada importe de material llega en la moneda de la factura, antes del delivery. */
 export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, referencia, nota, tasa, tasaDetalle,
-  monedaFactura = 'USD', monedaPago, delivery, reparto }) {
+  monedaFactura = 'USD', monedaPago, delivery, reparto, margenesDetal = {} }) {
   validarFechaOperacion(fecha)
   const calculo = calcularCompra({ importes: lineas.map(l => l.importeFactura ?? l.costoTotal),
     delivery, reparto, monedaFactura, pagadoCon, monedaPago, tasa })
@@ -566,6 +567,14 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
         fecha, proveedorId, pagadoCon, referencia, nota, tasa, tasaDetalle: detalle,
         compra,
       })
+      const producto = await db.productos.get(l.productoId)
+      if (producto?.tipo === 'reventa' && Object.hasOwn(margenesDetal, l.productoId)) {
+        const propuesta = sugerirPrecioDetal(producto.costoPromedio, 1, margenesDetal[l.productoId])
+        if (propuesta) await db.productos.update(l.productoId, {
+          precioVenta: propuesta.precioUnitario,
+          margenDetalPct: Number(margenesDetal[l.productoId]),
+        })
+      }
     }
   })
 }
