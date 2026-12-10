@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { prepararVentaInventario } from '../src/lib/venta-inventario.js'
 import { equivalenteBs, detalleTasaOperacion } from '../src/lib/pagos.js'
+import { prepararAbono } from '../src/db.js'
 
 test('papel bond puede venderse por hoja o por resma sin duplicar producto', () => {
   const bond = { tipo: 'insumo', nombre: 'Papel bond', unidadUso: 'hoja', unidadCompra: 'resma',
@@ -31,4 +32,16 @@ test('la tasa elegida convierte precio unitario y total sin cambiar el costo USD
   const detalle = detalleTasaOperacion(tasa, '2026-12-09', { tipo: 'bcv_usd', fuente: 'BCV' })
   assert.equal(detalle.efectivaBsPorUsd, tasa)
   assert.equal(detalle.fecha, '2026-12-09')
+})
+
+test('la venta de mostrador puede liquidarse en Bs con un solo cobro y saldo cero', () => {
+  const pedido = { id: 3, estado: 'entregado', total: 0.12, abonos: [] }
+  const abono = prepararAbono(pedido, { fecha: '2026-12-10', metodo: 'Pago móvil',
+    monedaPago: 'Bs', tasa: 950, tipoTasa: 'bcv_usd',
+    tasaDetalle: { tipo: 'bcv_usd', fuente: 'BCV' }, modo: 'completo',
+    saldoEsperado: 0.12, idOperacion: 'test-venta-3' })
+  assert.equal(abono.monto, 0.12)
+  assert.equal(abono.montoBs, 114)
+  assert.equal(abono.saldoDespues, 0)
+  assert.equal(abono.idOperacion, 'test-venta-3')
 })
