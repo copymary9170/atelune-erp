@@ -1,0 +1,41 @@
+import { prepararVentaInventario } from './venta-inventario.js'
+import { centavosMoneda } from './pagos.js'
+
+const red = x => Math.round((x + Number.EPSILON) * 100) / 100
+
+/** Calcula toda la venta desde el inventario; nunca confía en precios enviados por la pantalla. */
+export function calcularCarritoReventa(items, productos, margenPct) {
+  if (!Array.isArray(items) || !items.length) throw new Error('Agrega al menos un artículo.')
+  const vistos = new Set()
+  const lineas = items.map(item => {
+    const id = Number(item.productoId)
+    const producto = productos.find(p => p.id === id)
+    if (!producto) throw new Error('Selecciona un artículo de Inventario en cada renglón.')
+    if (vistos.has(id)) throw new Error('Agrupa cada artículo en un solo renglón.')
+    vistos.add(id)
+    const base = prepararVentaInventario(producto, item.cantidad, item.unidadVenta, margenPct)
+    if (!base) throw new Error(`Revisa la cantidad, unidad, costo y margen de «${producto.nombre}».`)
+    if (base.unidadesUso > Number(producto.stock)) throw new Error(`No hay stock suficiente de «${producto.nombre}».`)
+    let venta = base.total
+    let promocion = null
+    if (item.promocion) {
+      const cantidadPromo = Number(item.cantidadPromo)
+      const centavos = centavosMoneda(item.precioPromo)
+      if (!Number.isSafeInteger(cantidadPromo) || cantidadPromo < 2 || centavos == null || centavos <= 0)
+        throw new Error(`Completa la promoción de «${producto.nombre}»: cantidad entera desde 2 y precio positivo.`)
+      const grupos = Math.floor(base.cantidad / cantidadPromo)
+      // Si aún no alcanza el grupo, el precio normal permanece vigente.
+      venta = red(grupos * centavos / 100 + (base.cantidad % cantidadPromo) * base.precioUnitario)
+      promocion = { cantidad: cantidadPromo, precio: centavos / 100, grupos }
+    }
+    const costo = red(base.costoTotal)
+    return { productoId: id, nombre: producto.nombre, unidadVenta: item.unidadVenta || 'uso',
+      unidad: base.unidad, cantidad: base.cantidad, unidadesUso: base.unidadesUso,
+      precioListaUnitario: base.precioUnitario, venta, costo,
+      ganancia: red(venta - costo), promocion }
+  })
+  const total = red(lineas.reduce((s, l) => s + l.venta, 0))
+  const costo = red(lineas.reduce((s, l) => s + l.costo, 0))
+  return { lineas, total, costo, ganancia: red(total - costo),
+    pierdeDinero: lineas.some(l => l.venta < l.costo) }
+}
