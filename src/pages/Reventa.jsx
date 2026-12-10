@@ -11,6 +11,7 @@ import { calcularCobro } from '../lib/cobros.js'
 import { guardarCobro, mensajeOperacion } from '../nube.js'
 import { hoy, usd, bs, num } from '../lib/format.js'
 import TasaOperacion from '../components/TasaOperacion.jsx'
+import { TIPOS_TASA } from '../lib/tasas-multiples.js'
 
 export default function Reventa() {
   const config = useConfig()
@@ -24,6 +25,7 @@ export default function Reventa() {
   const [mensaje, setMensaje] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const [ventaPorRevisar, setVentaPorRevisar] = useState(null)
+  const [vistaPrevia, setVistaPrevia] = useState(null)
   const enviando = useRef(false)
   const [cobro, setCobro] = useState({ opcion: 'ahora', metodo: '', moneda: '' })
   const margenActual = margen ?? config.margenReventaPct ?? 40
@@ -42,6 +44,10 @@ export default function Reventa() {
         tasa: venta.tasa }, carrito.total)
     } catch (error) { errorCobro = error.message }
   }
+  // Cualquier cambio en artículos, precios, tasa o forma de cobro invalida la revisión.
+  const firma = JSON.stringify({ items, venta, cobro, margenGuardado, carrito, monedaPago })
+  const vistaVigente = vistaPrevia === firma
+  const ventaValida = !!carrito && Number(venta.tasa) > 0 && (cobro.opcion !== 'ahora' || !!cobroValido)
 
   async function guardarMargen() {
     if (!(Number(margenActual) > 0 && Number(margenActual) < 100)) return setMensaje('El margen debe estar entre 0 y 100 %.')
@@ -52,7 +58,7 @@ export default function Reventa() {
   }
 
   async function guardarVenta() {
-    if (enviando.current || ventaPorRevisar || !carrito || (cobro.opcion === 'ahora' && !cobroValido)) return
+    if (enviando.current || ventaPorRevisar || !ventaValida || !vistaVigente) return
     if (carrito.pierdeDinero && !confirm('Esta promoción deja uno o más artículos por debajo de su costo. ¿Registrar la venta con pérdida?')) return
     enviando.current = true
     setMensaje('')
@@ -69,6 +75,7 @@ export default function Reventa() {
         })
       }
       setItems([nuevaLinea()])
+      setVistaPrevia(null)
       setVenta({ cliente: '', fecha: hoy(), tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
       setCobro({ opcion: 'ahora', metodo: '', moneda: '' })
       setMensaje(<>Venta registrada como <Link to={'/pedidos/' + creada.id}>pedido #{creada.numero}</Link>.{' '}
@@ -155,12 +162,32 @@ export default function Reventa() {
         {carrito.pierdeDinero && <strong className="pendiente"> · Hay artículos por debajo del costo</strong>}</p>}
       {cobro.opcion === 'ahora' && carrito && <p className={errorCobro ? 'pendiente' : 'ayuda'}>
         {errorCobro || `Se registrará el cobro completo de ${monedaPago === 'Bs' ? bs(cobroValido.importePago) : usd(cobroValido.importePago)} con ${cobro.metodo}.`}</p>}
-      <button onClick={guardarVenta} disabled={ocupado || !!ventaPorRevisar || !carrito || !(Number(venta.tasa) > 0) ||
-        (cobro.opcion === 'ahora' && !cobroValido)}>
-        {ocupado ? 'Guardando…' : cobro.opcion === 'ahora' ? 'Registrar venta y cobro' : 'Registrar venta pendiente'}</button>
+      {!vistaVigente && <button onClick={() => setVistaPrevia(firma)} disabled={ocupado || !!ventaPorRevisar || !ventaValida}>
+        Revisar venta antes de registrar</button>}
+      {vistaVigente && carrito && <section className="subtabla" aria-label="Vista previa de la venta">
+        <h3>Vista previa · aún no se ha registrado</h3>
+        <p>Fecha: {venta.fecha} · Cliente: {venta.cliente.trim() || 'Sin nombre'}</p>
+        <div className="tabla-scroll"><table><thead><tr><th>Artículo</th><th className="num">Cantidad</th><th>Promoción</th>
+          <th className="num">Costo USD</th><th className="num">Venta USD</th><th className="num">Ganancia USD</th></tr></thead>
+          <tbody>{carrito.lineas.map(l => <tr key={l.productoId}><td>{l.nombre}</td><td className="num">{num(l.cantidad)} {l.unidad}</td>
+            <td>{l.promocion?.grupos > 0 ? `${l.promocion.grupos} grupo(s) de ${l.promocion.cantidad} por ${usd(l.promocion.precio)}` : 'Sin promoción aplicada'}</td>
+            <td className="num">{usd(l.costo)}</td><td className="num">{usd(l.venta)}</td>
+            <td className="num">{usd(l.ganancia)}{l.venta < l.costo && <strong className="pendiente"> · Pérdida</strong>}</td></tr>)}</tbody></table></div>
+        <p>Tasa: {TIPOS_TASA[venta.tipoTasa]?.nombre || venta.tipoTasa} · {Number(venta.tasa).toFixed(4)} Bs/USD
+          {venta.tasaDetalle?.fecha && ` · Valor del ${venta.tasaDetalle.fecha}`}
+          {venta.tasaDetalle?.fuenteExterna && ` · ${venta.tasaDetalle.fuenteExterna}`}</p>
+        <p><strong>Total: {usd(carrito.total)} / {bs(equivalenteBs(carrito.total, venta.tasa))}</strong>
+          {' · '}Costo: {usd(carrito.costo)} · Ganancia estimada: {usd(carrito.ganancia)}</p>
+        <p>{cobro.opcion === 'ahora' ? `Cobrar ahora: ${monedaPago === 'Bs' ? bs(cobroValido.importePago) : usd(cobroValido.importePago)} · ${cobro.metodo}` : 'Quedará pendiente de cobro.'}</p>
+        {carrito.pierdeDinero && <p className="pendiente">Hay artículos por debajo del costo.</p>}
+        <div className="fila"><button className="sec" onClick={() => setVistaPrevia(null)}>Volver a editar</button>
+          <button onClick={guardarVenta} disabled={ocupado || !!ventaPorRevisar || !ventaValida}>
+            {ocupado ? 'Guardando…' : cobro.opcion === 'ahora' ? 'Confirmar venta y cobro' : 'Confirmar venta pendiente'}</button></div>
+      </section>}
       {ventaPorRevisar && <p className="pendiente">Esta venta ya se guardó. <Link to={'/pedidos/' + ventaPorRevisar.id}>Revisa el pedido y el cobro</Link> antes de iniciar otra.</p>}
       {ventaPorRevisar && <button className="sec" onClick={() => {
         setVentaPorRevisar(null)
+        setVistaPrevia(null)
         setItems([nuevaLinea()])
         setVenta({ cliente: '', fecha: hoy(), tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
         setCobro({ opcion: 'ahora', metodo: '', moneda: '' })
