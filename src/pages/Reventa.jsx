@@ -1,10 +1,13 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, registrarVentaReventa } from '../db.js'
 import { Campo, Selector, useConfig } from '../components/ui.jsx'
 import { prepararVentaInventario } from '../lib/venta-inventario.js'
 import { equivalenteBs } from '../lib/pagos.js'
+import { monedaMetodoPago } from '../lib/pagos.js'
+import { calcularCobro } from '../lib/cobros.js'
+import { guardarCobro, mensajeOperacion } from '../nube.js'
 import { hoy, usd, bs, num } from '../lib/format.js'
 import TasaOperacion from '../components/TasaOperacion.jsx'
 
@@ -17,6 +20,9 @@ export default function Reventa() {
     tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
   const [mensaje, setMensaje] = useState('')
   const [ocupado, setOcupado] = useState(false)
+  const [ventaPorRevisar, setVentaPorRevisar] = useState(null)
+  const enviando = useRef(false)
+  const [cobro, setCobro] = useState({ opcion: 'ahora', metodo: '', moneda: '' })
   const margenActual = margen ?? config.margenReventaPct ?? 40
   const margenGuardado = config.margenReventaPct ?? 40
   const cambioPendiente = Number(margenActual) !== Number(margenGuardado)
@@ -24,6 +30,14 @@ export default function Reventa() {
   const seleccionado = productos.find(p => p.id === Number(venta.productoId))
   const cantidad = Number(venta.cantidad)
   const precio = prepararVentaInventario(seleccionado, cantidad, venta.unidadVenta, margenGuardado)
+  const monedaPago = monedaMetodoPago(cobro.metodo) || cobro.moneda
+  let cobroValido = null, errorCobro = ''
+  if (cobro.opcion === 'ahora' && precio) {
+    try {
+      cobroValido = calcularCobro({ modo: 'completo', metodo: cobro.metodo, monedaPago,
+        tasa: venta.tasa }, precio.total)
+    } catch (error) { errorCobro = error.message }
+  }
 
   async function guardarMargen() {
     if (!(Number(margenActual) > 0 && Number(margenActual) < 100)) return setMensaje('El margen debe estar entre 0 y 100 %.')
@@ -34,15 +48,32 @@ export default function Reventa() {
   }
 
   async function guardarVenta() {
+    if (enviando.current || ventaPorRevisar || !precio || (cobro.opcion === 'ahora' && !cobroValido)) return
+    enviando.current = true
     setMensaje('')
     setOcupado(true)
+    let creada = null
     try {
-      const { id, numero } = await registrarVentaReventa(venta)
+      creada = await registrarVentaReventa(venta)
+      let estadoCobro = null
+      if (cobro.opcion === 'ahora') {
+        estadoCobro = await guardarCobro(creada.id, {
+          fecha: venta.fecha, metodo: cobro.metodo, monedaPago, tasa: venta.tasa,
+          tipoTasa: venta.tipoTasa, tasaDetalle: venta.tasaDetalle,
+          modo: 'completo', saldoEsperado: precio.total, idOperacion: crypto.randomUUID(),
+        })
+      }
       setVenta({ productoId: '', unidadVenta: 'uso', cantidad: null, cliente: '', fecha: hoy(),
         tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
-      setMensaje(<>Venta registrada como <Link to={'/pedidos/' + id}>pedido #{numero}</Link>. Abre el pedido para registrar el cobro.</>)
-    } catch (error) { setMensaje(error.message) }
-    finally { setOcupado(false) }
+      setCobro({ opcion: 'ahora', metodo: '', moneda: '' })
+      setMensaje(<>Venta registrada como <Link to={'/pedidos/' + creada.id}>pedido #{creada.numero}</Link>.{' '}
+        {estadoCobro ? mensajeOperacion[estadoCobro] || 'Revisa el estado del cobro en el pedido.' : 'Queda por cobrar.'}</>)
+    } catch (error) {
+      if (creada) setVentaPorRevisar(creada)
+      setMensaje(creada
+        ? <>Venta registrada como <Link to={'/pedidos/' + creada.id}>pedido #{creada.numero}</Link>, pero el cobro no se confirmó: {error.message}. Revisa el pedido antes de volver a vender.</>
+        : error.message)
+    } finally { enviando.current = false; setOcupado(false) }
   }
 
   return <>
@@ -75,13 +106,35 @@ export default function Reventa() {
     </div>
       <TasaOperacion valor={venta} fecha={venta.fecha} montoUsd={precio?.total} opcional={false}
         onCambio={cambios => setVenta(x => ({...x,...cambios}))} />
+      <div className="fila">
+        <Selector label="Cobro" valor={cobro.opcion} onCambio={v => setCobro(x => ({...x,opcion:v}))}
+          opciones={[{value:'ahora',label:'Cobrar ahora'}, {value:'pendiente',label:'Dejar por cobrar'}]} />
+        {cobro.opcion === 'ahora' && <>
+          <Selector label="Método de pago" valor={cobro.metodo} vacio="Elegir método" onCambio={v => setCobro(x => ({...x,metodo:v,moneda:''}))}
+            opciones={(config.metodosPago || []).map(m => ({value:m.nombre,label:m.nombre}))} />
+          {cobro.metodo && !monedaMetodoPago(cobro.metodo) && <Selector label="Moneda recibida" valor={cobro.moneda} vacio="Elegir moneda"
+            onCambio={v => setCobro(x => ({...x,moneda:v}))} opciones={[{value:'USD',label:'USD'},{value:'Bs',label:'Bs'}]} />}
+        </>}
+      </div>
       {precio && <p>Precio por {precio.unidad}: <strong>{usd(precio.precioUnitario)}</strong>
         {equivalenteBs(precio.precioUnitario, venta.tasa) != null && <> / <strong>{bs(equivalenteBs(precio.precioUnitario, venta.tasa))}</strong></>}
         {' · '}Venta: <strong>{usd(precio.total)}</strong>
         {equivalenteBs(precio.total, venta.tasa) != null && <> / <strong>{bs(equivalenteBs(precio.total, venta.tasa))}</strong></>}
         {' · '}Ganancia estimada: {usd(precio.total - precio.costoTotal)} · Salen {num(precio.unidadesUso)} {seleccionado.unidadUso} del inventario.</p>}
-      <button onClick={guardarVenta} disabled={ocupado || !precio || !(Number(venta.tasa) > 0) || precio.unidadesUso > Number(seleccionado.stock)}>Registrar venta</button>
-      <p className="ayuda">La tasa elegida queda guardada con la venta. El cobro se registra desde el pedido y puede usar la tasa efectiva del pago.</p>
+      {cobro.opcion === 'ahora' && precio && <p className={errorCobro ? 'pendiente' : 'ayuda'}>
+        {errorCobro || `Se registrará el cobro completo de ${monedaPago === 'Bs' ? bs(cobroValido.importePago) : usd(cobroValido.importePago)} con ${cobro.metodo}.`}</p>}
+      <button onClick={guardarVenta} disabled={ocupado || !!ventaPorRevisar || !precio || !(Number(venta.tasa) > 0) ||
+        precio.unidadesUso > Number(seleccionado.stock) || (cobro.opcion === 'ahora' && !cobroValido)}>
+        {ocupado ? 'Guardando…' : cobro.opcion === 'ahora' ? 'Registrar venta y cobro' : 'Registrar venta pendiente'}</button>
+      {ventaPorRevisar && <p className="pendiente">Esta venta ya se guardó. <Link to={'/pedidos/' + ventaPorRevisar.id}>Revisa el pedido y el cobro</Link> antes de iniciar otra.</p>}
+      {ventaPorRevisar && <button className="sec" onClick={() => {
+        setVentaPorRevisar(null)
+        setVenta({ productoId: '', unidadVenta: 'uso', cantidad: null, cliente: '', fecha: hoy(),
+          tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
+        setCobro({ opcion: 'ahora', metodo: '', moneda: '' })
+        setMensaje('')
+      }}>Iniciar otra venta</button>}
+      <p className="ayuda">La tasa elegida queda guardada con la venta. Si eliges cobrar ahora, se usa también en ese cobro. En modo nube el cobro puede quedar pendiente de confirmación.</p>
     </div>
     <div className="tarjeta"><h2>Ventas al detal registradas</h2><div className="tabla-scroll"><table>
       <thead><tr><th>Fecha</th><th>Artículo</th><th>Cliente</th><th className="num">Venta USD / Bs</th><th className="num">Ganancia estimada</th><th></th></tr></thead>
