@@ -29,7 +29,7 @@ export default function Reventa() {
   const [ventaPorRevisar, setVentaPorRevisar] = useState(null)
   const [vistaPrevia, setVistaPrevia] = useState(null)
   const [apartadoId, setApartadoId] = useState(null)
-  const [devolucion, setDevolucion] = useState({ pedidoId:'', indice:'0', cantidad:'', recuperable:true, metodo:'' })
+  const [devolucion, setDevolucion] = useState({ pedidoId:'', indice:'0', cantidad:'', recuperable:true, metodo:'', importeReembolsoBs:'' })
   const enviando = useRef(false)
   const [cobro, setCobro] = useState({ opcion: 'ahora', metodo: '', moneda: '' })
   const margenActual = margen ?? config.margenReventaPct ?? 40
@@ -121,7 +121,7 @@ export default function Reventa() {
     setOcupado(true)
     try { await ejecutar(async () => {
       await registrarDevolucionReventa({ ...devolucion, indice:Number(devolucion.indice), fecha:hoy() })
-      setDevolucion({ pedidoId:'', indice:'0', cantidad:'', recuperable:true, metodo:'' })
+      setDevolucion({ pedidoId:'', indice:'0', cantidad:'', recuperable:true, metodo:'', importeReembolsoBs:'' })
     }, 'Devolución registrada. Revisa el pedido para verificar el saldo y el reembolso.') }
     finally { enviando.current = false; setOcupado(false) }
   }
@@ -281,6 +281,8 @@ export default function Reventa() {
         onChange={e => setDevolucion(x => ({ ...x, recuperable:e.target.checked }))} /></label>
         <Selector label="Método del reembolso (si hubo cobro)" valor={devolucion.metodo} vacio="Sin dinero por devolver"
           onCambio={metodo => setDevolucion(x => ({ ...x, metodo }))} opciones={(config.metodosPago || []).map(m => ({ value:m.nombre, label:m.nombre }))} />
+        {monedaMetodoPago(devolucion.metodo) === 'Bs' && <Campo label="Bolívares realmente entregados" tipo="number" valor={devolucion.importeReembolsoBs}
+          onCambio={importeReembolsoBs => setDevolucion(x => ({ ...x, importeReembolsoBs }))} />}
         <button className="peligro" disabled={ocupado || !devolucion.pedidoId || !devolucion.cantidad} onClick={devolver}>Registrar devolución</button></div>
       {(() => { const v = ventas.find(x => x.id === Number(devolucion.pedidoId)), i = Number(devolucion.indice), q = Number(devolucion.cantidad)
         const it = v?.items?.[i], precio = v?.precios?.[i]
@@ -289,7 +291,8 @@ export default function Reventa() {
         const cobrado = (v.abonos || []).filter(a => !a.anulado).reduce((s, a) => s + Number(a.monto), 0)
         const reintegrar = Math.max(0, Math.round((cobrado - (v.total - importe)) * 100) / 100)
         return <p>Se reducirá la venta en <strong>{usd(importe)}</strong>. Nuevo total: {usd(v.total - importe)}.
-          {' '}Reembolso a entregar: <strong>{usd(reintegrar)}</strong>{reintegrar > 0 && <> / {bs(equivalenteBs(reintegrar, v.tasa))} a la tasa original de {num(v.tasa, 4)} Bs/USD</>}
+          {' '}Reembolso a entregar: <strong>{usd(reintegrar)}</strong>{reintegrar > 0 && monedaMetodoPago(devolucion.metodo) === 'Bs' && Number(devolucion.importeReembolsoBs) > 0 &&
+            <> / {bs(Number(devolucion.importeReembolsoBs))} a la tasa efectiva de {num(Number(devolucion.importeReembolsoBs) / reintegrar, 4)} Bs/USD</>}
           {reintegrar > 0 && !devolucion.metodo && <strong className="pendiente"> · Selecciona el método</strong>}.
           {devolucion.recuperable ? ' Las unidades volverán al inventario.' : ' Las unidades dañadas no volverán al inventario y su costo seguirá como pérdida.'}</p>
       })()}
