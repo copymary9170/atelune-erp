@@ -2,6 +2,8 @@ import { prepararVentaInventario } from './venta-inventario.js'
 import { centavosMoneda } from './pagos.js'
 
 const red = x => Math.round((x + Number.EPSILON) * 100) / 100
+// Redondear hacia arriba al centavo: el precio mínimo nunca queda bajo el costo.
+export const precioMinimoReventa = costo => Math.ceil(Number(costo) * 100 - 1e-9) / 100
 
 /** Calcula toda la venta desde el inventario; nunca confía en precios enviados por la pantalla. */
 export function calcularCarritoReventa(items, productos, margenPct) {
@@ -26,12 +28,13 @@ export function calcularCarritoReventa(items, productos, margenPct) {
       const grupos = Math.floor(base.cantidad / cantidadPromo)
       // Si aún no alcanza el grupo, el precio normal permanece vigente.
       venta = red(grupos * centavos / 100 + (base.cantidad % cantidadPromo) * base.precioUnitario)
-      promocion = { cantidad: cantidadPromo, precio: centavos / 100, grupos }
+      promocion = { cantidad: cantidadPromo, precio: centavos / 100, grupos,
+        precioMinimoGrupo: precioMinimoReventa(base.costoUnitario * cantidadPromo) }
     }
     const costo = red(base.costoTotal)
     return { productoId: id, nombre: producto.nombre, unidadVenta: item.unidadVenta || 'uso',
       unidad: base.unidad, cantidad: base.cantidad, unidadesUso: base.unidadesUso,
-      precioListaUnitario: base.precioUnitario, venta, costo,
+      precioListaUnitario: base.precioUnitario, precioMinimoUnitario: precioMinimoReventa(base.costoUnitario), venta, costo,
       ganancia: red(venta - costo), promocion }
   })
   const total = red(lineas.reduce((s, l) => s + l.venta, 0))
