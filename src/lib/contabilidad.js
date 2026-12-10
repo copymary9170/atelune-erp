@@ -116,19 +116,20 @@ export function generarAsientos(datos, hasta = new Date()) {
     const fEntrega = fechaEntregaPedido(p)
 
     // En días iguales la venta va antes que los cobros (el orden se conserva al ordenar por fecha).
-    const anticipos = (p.abonos || []).filter((a) => !a.anulado && !(fEntrega && a.fecha >= fEntrega)).reduce((s, a) => s + n(a.monto), 0)
+    const anticipos = (p.abonos || []).filter((a) => !a.anulado && !a.reembolsoReventa && !(fEntrega && a.fecha >= fEntrega)).reduce((s, a) => s + n(a.monto), 0)
 
     if (fEntrega) {
       const porLinea = new Map()
-      ;(p.items || []).forEach((it, i) => {
+      ;(p.ventaOriginalReventa?.items || p.items || []).forEach((it, i) => {
         const k = cuentaVenta(it.lineaId)
-        porLinea.set(k, (porLinea.get(k) || 0) + n(p.precios?.[i]?.precio))
+        porLinea.set(k, (porLinea.get(k) || 0) + n((p.ventaOriginalReventa?.precios || p.precios)?.[i]?.precio))
       })
       const ventas = [...porLinea.values()].reduce((s, v) => s + v, 0)
       const iva = n(p.iva)
-      const otros = n(p.total) - ventas - iva
+      const totalOriginal = p.ventaOriginalReventa?.total ?? p.total
+      const otros = n(totalOriginal) - ventas - iva
       push(asiento(fEntrega, `Venta ${cod}${p.cliente ? ' · ' + p.cliente : ''}`, { tipo: 'pedido', id: p.id }, [
-        { cuenta: '1.1.02', debe: p.total },
+        { cuenta: '1.1.02', debe: totalOriginal },
         ...[...porLinea].map(([cuenta, v]) => ({ cuenta, haber: v })),
         { cuenta: '4.2.01', haber: otros },
         { cuenta: '2.1.03', haber: iva },
@@ -140,8 +141,21 @@ export function generarAsientos(datos, hasta = new Date()) {
         ]))
     }
 
+    for (const d of p.devolucionesReventa || []) {
+      const cuenta = cuentaVenta(p.ventaOriginalReventa?.items?.[d.indice]?.lineaId || p.items?.[d.indice]?.lineaId)
+      push(asiento(d.fecha, `Devolución ${cod}`, { tipo: 'pedido', id: p.id }, [
+        { cuenta, debe: d.importe }, { cuenta: '1.1.02', haber: d.importe },
+      ]))
+    }
+
     for (const a of (p.abonos || []).filter((a) => !a.anulado)) {
       const despues = fEntrega && a.fecha >= fEntrega
+      if (a.reembolsoReventa) {
+        push(asiento(a.fecha, `Reembolso ${cod}`, { tipo: 'pedido', id: p.id }, [
+          { cuenta: '1.1.02', debe: -a.monto }, { cuenta: cuentaDisponible(a.metodo), haber: -a.monto },
+        ]))
+        continue
+      }
       push(asiento(a.fecha, `Cobro ${cod}${p.cliente ? ' · ' + p.cliente : ''}`, { tipo: 'pedido', id: p.id }, [
         { cuenta: cuentaDisponible(a.metodo), debe: a.monto },
         { cuenta: despues ? '1.1.02' : '2.1.02', haber: a.monto },

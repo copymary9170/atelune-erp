@@ -36,7 +36,10 @@ export function resumenMovimientosCaja({ pedidos = [], gastos = [], movimientos 
   }
   for (const p of pedidos) for (const [indice, a] of (p.abonos || []).entries()) {
     if (a.anulado || a.fecha !== fecha || a.metodo !== metodo) continue
-    convertir(a.monto, a, 'pago', String(p.id) + ':' + indice, 1, 'Abono ' + (p.numero ?? p.id))
+    convertir(a.reembolsoReventa ? -a.monto : a.monto,
+      a.reembolsoReventa ? { ...a, montoBs: a.montoBs == null ? null : -a.montoBs } : a,
+      a.reembolsoReventa ? 'reembolso' : 'pago', String(p.id) + ':' + indice,
+      a.reembolsoReventa ? -1 : 1, (a.reembolsoReventa ? 'Reembolso ' : 'Abono ') + (p.numero ?? p.id))
   }
   for (const g of gastos) {
     if (g.fecha !== fecha || g.pagadoCon !== metodo || g.pagadoCon === 'credito') continue
