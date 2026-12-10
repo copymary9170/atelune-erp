@@ -3,7 +3,7 @@ import { aplicarMovimiento, calcularCotizacion, consumoPedido, faltantesDeCosto,
 import { prepararDuplicadoCotizacion } from './lib/escalas-cotizaciones.js'
 import { calcularArqueo, resumenMovimientosCaja } from './lib/caja.js'
 import { seleccionarTasa } from './lib/tasas-multiples.js'
-import { congelarConversion, detalleTasaOperacion, validarFechaOperacion } from './lib/pagos.js'
+import { congelarConversion, detalleTasaOperacion, validarFechaOperacion, monedaMetodoPago } from './lib/pagos.js'
 import { calcularCobro } from './lib/cobros.js'
 import { resumenSaldoPedido } from './lib/cuentas-cobrar.js'
 import { borradorCotizacion, calcularCotizacionRapida } from './lib/cotizaciones.js'
@@ -11,6 +11,7 @@ import { calcularCompra } from './lib/compras.js'
 import { sugerirPrecioDetal } from './lib/precio-detal.js'
 import { calcularCarritoReventa } from './lib/carrito-reventa.js'
 import { reservasProducto, proyectarUbicaciones, existenciasUbicadas } from './lib/control-inventario.js'
+import { calcularConversion, libroTesoreria } from './lib/tesoreria.js'
 import { fechaContable, hoy } from './lib/format.js'
 
 // Base de datos local (IndexedDB, dentro del navegador).
@@ -114,6 +115,8 @@ export const CONFIG_INICIAL = {
   promocionesReventa: [],
   apartadosReventa: [],
   conteosInventario: [],
+  conversionesDinero: [], conciliacionesDinero: [], saldosInicialesDinero: {},
+  cotizacionesReposicion: {},
   ultimoRespaldo: null,
 }
 
@@ -124,6 +127,76 @@ export async function inicializar() {
 
 export async function getConfig() {
   return (await db.config.get('general')) ?? CONFIG_INICIAL
+}
+
+export async function guardarSaldoInicialDinero({ metodo, moneda, fecha, monto }) {
+  validarFechaOperacion(fecha)
+  if (!metodo || monedaMetodoPago(metodo) !== moneda || !Number.isFinite(Number(monto)) || Number(monto) < 0)
+    throw new Error('Indica método, moneda y saldo inicial válidos.')
+  return db.transaction('rw', db.config, async () => {
+    const c = await getConfig()
+    if (!(c.metodosPago || []).some(x => x.nombre === metodo)) throw new Error('Método no configurado.')
+    if (c.saldosInicialesDinero?.[metodo]) throw new Error('El saldo inicial ya existe. Usa la conciliación para detectar diferencias.')
+    await db.config.update('general', { saldosInicialesDinero: { ...c.saldosInicialesDinero,
+      [metodo]: { fecha, monto:Number(monto), moneda, registradoEn:new Date().toISOString() } } })
+  })
+}
+
+export async function registrarConversionDinero(datos) {
+  validarFechaOperacion(datos.fecha)
+  const conversion = calcularConversion(datos)
+  return db.transaction('rw', db.config, db.pedidos, db.gastos, db.movimientos, async () => {
+    const c = await getConfig()
+    if (![conversion.desde, conversion.hacia].every(m => (c.metodosPago || []).some(x => x.nombre === m)))
+      throw new Error('Los métodos deben estar configurados.')
+    const apertura = c.saldosInicialesDinero?.[conversion.desde]
+    if (!apertura || conversion.fecha < apertura.fecha) throw new Error('Configura el saldo inicial del método de origen antes de convertir.')
+    const destino = c.saldosInicialesDinero?.[conversion.hacia]
+    if (!destino || conversion.fecha < destino.fecha) throw new Error('Configura el saldo inicial del destino antes de convertir.')
+    if ((c.conciliacionesDinero || []).some(x => (x.metodo === conversion.desde || x.metodo === conversion.hacia) && x.fecha >= conversion.fecha))
+      throw new Error('Ya se concilió ese día o uno posterior. La conversión debe registrarse antes del cierre del banco.')
+    const ledger = libroTesoreria({ pedidos:await db.pedidos.toArray(), gastos:await db.gastos.toArray(),
+      movimientos:await db.movimientos.toArray(), conversiones:c.conversionesDinero }, conversion.desde, apertura.fecha)
+    if (ledger.pendientes.length) throw new Error('Hay importes sin moneda verificable en el método de origen.')
+    if (apertura.monto + ledger.eventos.filter(e => e.fecha <= conversion.fecha).reduce((s,e) => s + e.delta, 0) + 1e-7 < conversion.entregado + conversion.comision)
+      throw new Error('El saldo disponible no cubre la conversión y su comisión.')
+    const registro = { ...conversion, id:crypto.randomUUID(), registradoEn:new Date().toISOString(),
+      referencia:String(datos.referencia || '').trim().slice(0,120) }
+    await db.config.update('general', { conversionesDinero:[...(c.conversionesDinero || []), registro] })
+    return registro
+  })
+}
+
+export async function registrarConciliacionDinero({ metodo, fecha, saldoReal, nota }) {
+  validarFechaOperacion(fecha)
+  if (!Number.isFinite(Number(saldoReal)) || saldoReal === '' || Number(saldoReal) < 0)
+    throw new Error('Indica el saldo real no negativo.')
+  return db.transaction('rw', db.config, db.pedidos, db.gastos, db.movimientos, async () => {
+    const c = await getConfig(), apertura = c.saldosInicialesDinero?.[metodo]
+    if (!apertura || fecha < apertura.fecha) throw new Error('Configura la apertura del método antes de conciliar.')
+    if ((c.conciliacionesDinero || []).some(x => x.metodo === metodo && x.fecha === fecha))
+      throw new Error('Este método ya se concilió en esa fecha.')
+    const libro = libroTesoreria({ pedidos:await db.pedidos.toArray(), gastos:await db.gastos.toArray(),
+      movimientos:await db.movimientos.toArray(), conversiones:c.conversionesDinero }, metodo, apertura.fecha)
+    if (libro.pendientes.length) throw new Error('Hay importes sin moneda verificable; revisa el historial antes de conciliar.')
+    const esperado = redondear(apertura.monto + libro.eventos.filter(e => e.fecha <= fecha).reduce((s,e) => s + e.delta, 0))
+    const registro = { id:crypto.randomUUID(), metodo, moneda:libro.moneda, fecha, esperado,
+      saldoReal:Number(saldoReal), diferencia:redondear(Number(saldoReal) - esperado),
+      nota:String(nota || '').trim().slice(0,500), registradoEn:new Date().toISOString() }
+    await db.config.update('general', { conciliacionesDinero:[...(c.conciliacionesDinero || []), registro] })
+    return registro
+  })
+}
+
+export async function guardarCotizacionReposicion({ productoId, costoUnitario, fecha, proveedor }) {
+  validarFechaOperacion(fecha)
+  if (!Number.isFinite(Number(costoUnitario)) || !(Number(costoUnitario) > 0)) throw new Error('Indica costo unitario positivo con delivery incluido.')
+  return db.transaction('rw', db.config, db.productos, async () => {
+    if (!await db.productos.get(Number(productoId))) throw new Error('Producto no encontrado.')
+    const c = await getConfig()
+    await db.config.update('general', { cotizacionesReposicion: { ...c.cotizacionesReposicion,
+      [productoId]: { costoUnitario:Number(costoUnitario), fecha, proveedor:String(proveedor || '').trim(), registradoEn:new Date().toISOString() } } })
+  })
 }
 
 export async function tasaVigente(tipo = 'bcv_usd', fechaMax = '9999-12-31') {
