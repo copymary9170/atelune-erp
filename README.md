@@ -252,3 +252,9 @@ Coordina la actualización de los dispositivos con la aplicación del SQL. Antes
 La pantalla de reventa toma los costos y existencias del Inventario. Permite guardar promociones por producto y unidad, apartar existencias para un cliente sin descontarlas hasta la venta, y revisar la tasa y el cobro antes de confirmar. El historial por artículo muestra unidades, precios, ingresos y ganancia; la alerta usa el stock mínimo definido en Inventario y estima la reposición con la última compra registrada. El comprobante se copia para pegar en WhatsApp.
 
 Las devoluciones parciales reducen el total de la venta. Solo el artículo recuperable vuelve al inventario; una pieza dañada conserva su costo como pérdida. Si ya se cobró más que el nuevo total, el reembolso se registra con el método indicado y aparece como salida de caja. Las devoluciones se calculan de manera proporcional al importe original de la línea, incluso si hubo una promoción.
+
+## Control de inventario
+
+Inventario muestra stock físico y unidades libres tras apartados. Toda salida, merma o ajuste valida las reservas en la misma transacción; una venta de su propio apartado excluye solo esa reserva. El conteo físico de varios productos valida los saldos capturados antes de aplicar ajustes y conserva el resultado aunque no haya diferencias.
+
+El Kardex permite corregir referencia y nota con auditoría, o rectificar una cantidad mediante un ajuste compensatorio sin borrar el movimiento original. Esto no cambia el pago ni la factura de la compra. Los traslados entre ubicaciones mantienen el stock total. Se muestran costos por compra, proveedor y delivery, etiquetas Code 39 para códigos compatibles, búsqueda por lector o cámara cuando el navegador ofrece BarcodeDetector, y diagnósticos de datos inconsistentes.
