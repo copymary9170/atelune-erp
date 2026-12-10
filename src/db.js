@@ -12,6 +12,7 @@ import { sugerirPrecioDetal } from './lib/precio-detal.js'
 import { calcularCarritoReventa } from './lib/carrito-reventa.js'
 import { reservasProducto, proyectarUbicaciones, existenciasUbicadas } from './lib/control-inventario.js'
 import { calcularConversion, libroTesoreria } from './lib/tesoreria.js'
+import { facturasPorPagar } from './lib/proveedores-facturas.js'
 import { fechaContable, hoy } from './lib/format.js'
 
 // Base de datos local (IndexedDB, dentro del navegador).
@@ -721,14 +722,17 @@ export async function agregarDatos(datos) {
 // ---------- Compra de varios materiales ----------
 /** Cada importe de material llega en la moneda de la factura, antes del delivery. */
 export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, referencia, nota, tasa, tasaDetalle,
-  monedaFactura = 'USD', monedaPago, delivery, reparto, margenesDetal = {} }) {
+  monedaFactura = 'USD', monedaPago, delivery, reparto, margenesDetal = {}, vencimiento = null }) {
   validarFechaOperacion(fecha)
+  if (vencimiento) validarFechaOperacion(vencimiento)
+  if (pagadoCon === 'credito' && !proveedorId) throw new Error('Una compra a crédito necesita proveedor.')
   const calculo = calcularCompra({ importes: lineas.map(l => l.importeFactura ?? l.costoTotal),
     delivery, reparto, monedaFactura, pagadoCon, monedaPago, tasa })
   const detalle = detalleTasaOperacion(tasa, fecha, tasaDetalle)
+  const facturaId = crypto.randomUUID()
   return db.transaction('rw', db.productos, db.movimientos, db.config, async () => {
     for (const [i, l] of lineas.entries()) {
-      const compra = calculo.lineas[i]
+      const compra = { ...calculo.lineas[i], facturaId, vencimiento:vencimiento || null }
       await registrarMovimiento({
         productoId: l.productoId, tipo: 'entrada', cantidad: l.cantidadUso,
         costoUnitario: compra.costoTotalUsd / l.cantidadUso,
@@ -744,6 +748,21 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
         })
       }
     }
+  })
+}
+
+/** Vincula un pago con una factura de compra, sin exceder su saldo. */
+export async function guardarPagoFactura(datos) {
+  return db.transaction('rw', db.movimientos, db.gastos, async () => {
+    const movimientos = await db.movimientos.toArray()
+    const gastos = await db.gastos.toArray()
+    const factura = facturasPorPagar(movimientos, gastos.filter(g => g.id !== datos.id))
+      .find(f => f.id === datos.facturaId)
+    if (!factura || Number(factura.proveedorId) !== Number(datos.proveedorId))
+      throw new Error('La factura no corresponde a este proveedor.')
+    if (!(Number(datos.monto) > 0) || Number(datos.monto) > factura.saldo + 0.005)
+      throw new Error(`El pago excede el saldo de la factura ($${factura.saldo.toFixed(2)}).`)
+    await db.gastos.put(datos)
   })
 }
 
