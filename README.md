@@ -258,3 +258,7 @@ Las devoluciones parciales reducen el total de la venta. Solo el artículo recup
 Inventario muestra stock físico y unidades libres tras apartados. Toda salida, merma o ajuste valida las reservas en la misma transacción; una venta de su propio apartado excluye solo esa reserva. El conteo físico de varios productos valida los saldos capturados antes de aplicar ajustes y conserva el resultado aunque no haya diferencias.
 
 El Kardex permite corregir referencia y nota con auditoría, o rectificar una cantidad mediante un ajuste compensatorio sin borrar el movimiento original. Esto no cambia el pago ni la factura de la compra. Los traslados entre ubicaciones mantienen el stock total. Se muestran costos por compra, proveedor y delivery, etiquetas Code 39 para códigos compatibles, búsqueda por lector o cámara cuando el navegador ofrece BarcodeDetector, y diagnósticos de datos inconsistentes.
+
+## Tesorería y reposición
+
+Tesorería concilia los métodos con moneda identificable (Bs o USD) desde un saldo inicial al comienzo de una fecha, sin inventar saldos anteriores. Registra conversiones Bs/USD con ambos importes efectivos y comisión, sin contarlas como venta; los movimientos aparecen en los libros de cada método y como traslado interno en contabilidad. Los cierres de conciliación guardan la diferencia y avisan si se modifica su historial. La reposición compara costo promedio, última compra y una cotización nueva que incluye delivery, sin alterar el costo contable. Los totales de reposición requieren stock mínimo y una referencia de costo por artículo.

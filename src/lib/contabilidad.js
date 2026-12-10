@@ -105,7 +105,7 @@ export function cuentaPago(pagadoCon) {
  * hasta: Date hasta la cual se calcula la depreciación (por defecto hoy).
  */
 export function generarAsientos(datos, hasta = new Date()) {
-  const { pedidos = [], movimientos = [], gastos = [], activos = [], manuales = [], productos = [] } = datos
+  const { pedidos = [], movimientos = [], gastos = [], activos = [], manuales = [], productos = [], config = {} } = datos
   const out = []
   const push = (a) => a && out.push(a)
   const nombreProd = (id) => productos.find((p) => p.id === id)?.nombre ?? 'producto'
@@ -230,6 +230,17 @@ export function generarAsientos(datos, hasta = new Date()) {
         { cuenta: cuentaPago(g.pagadoCon), haber: g.monto },
       ]))
     }
+  }
+
+  for (const c of config.conversionesDinero || []) {
+    const usdTransferido = c.monedaDesde === 'USD' ? n(c.entregado) : n(c.recibido)
+    const comisionUsd = c.monedaDesde === 'USD' ? n(c.comision) : n(c.comision) / n(c.tasa)
+    push(asiento(c.fecha, `Conversión ${c.desde} → ${c.hacia}`, { tipo:'conversion', id:c.id }, [
+      { cuenta:cuentaDisponible(c.hacia), debe:usdTransferido },
+      { cuenta:cuentaDisponible(c.desde), haber:usdTransferido },
+      { cuenta:cuentaGasto('Comisiones bancarias'), debe:comisionUsd },
+      { cuenta:cuentaDisponible(c.desde), haber:comisionUsd },
+    ]))
   }
 
   // Activos: compra y depreciación mensual (al cierre de cada mes completo).
