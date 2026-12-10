@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, registrarMovimiento, registrarCompra, TIPOS_PRODUCTO, UNIDADES } from '../db.js'
+import { db, registrarMovimiento, registrarCompra, registrarTrasladoInventario, registrarConteoInventario,
+  corregirMovimientoInventario, corregirCantidadMovimiento, TIPOS_PRODUCTO, UNIDADES } from '../db.js'
 import { Campo, Modal, Selector, SelectorPago, useConfig } from '../components/ui.jsx'
 import { n } from '../lib/calc.js'
 import { calcularCompra, centavosFactura, requiereMonedaPago } from '../lib/compras.js'
@@ -9,10 +10,12 @@ import { equivalenteBs, monedaMetodoPago } from '../lib/pagos.js'
 import { TIPOS_TASA } from '../lib/tasas-multiples.js'
 import TasaOperacion from '../components/TasaOperacion.jsx'
 import { usd, bs, num, fecha, hoy } from '../lib/format.js'
+import { reservasProducto, existenciasUbicadas, diagnosticarInventario, UBICACION_BASE } from '../lib/control-inventario.js'
+import { codigo39 } from '../lib/codigo-barras.js'
 
 const opcionesTipo = Object.entries(TIPOS_PRODUCTO).map(([value, label]) => ({ value, label }))
 const opcionesUnidad = UNIDADES.map((u) => ({ value: u, label: u }))
-const NOMBRE_MOV = { entrada: 'Entrada (compra)', salida: 'Salida (uso/venta)', merma: 'Merma / daño', ajuste: 'Ajuste por conteo' }
+const NOMBRE_MOV = { entrada: 'Entrada (compra)', salida: 'Salida (uso/venta)', merma: 'Merma / daño', ajuste: 'Ajuste por conteo', traslado:'Traslado' }
 const monedas = [{ value: 'USD', label: 'USD' }, { value: 'Bs', label: 'Bs' }]
 const importe = (valor, moneda) => moneda === 'Bs' ? bs(valor) : usd(valor)
 
@@ -22,12 +25,20 @@ export default function Inventario() {
   const productos = useLiveQuery(() => db.productos.orderBy('nombre').toArray(), [], [])
   const config = useConfig()
   const [buscar, setBuscar] = useState('')
+  const [scan, setScan] = useState('')
   const [tipo, setTipo] = useState('')
   const [soloBajo, setSoloBajo] = useState(false)
   const [editando, setEditando] = useState(null)
   const [moviendo, setMoviendo] = useState(null)
   const [kardex, setKardex] = useState(null)
   const [comprando, setComprando] = useState(false)
+  const [contando, setContando] = useState(false)
+  const [trasladando, setTrasladando] = useState(null)
+  const [etiquetas, setEtiquetas] = useState(false)
+  const [costos, setCostos] = useState(false)
+  const [diagnosticos, setDiagnosticos] = useState(false)
+  const [camara, setCamara] = useState(false)
+  const movimientos = useLiveQuery(() => db.movimientos.toArray(), [], [])
 
   const lineas = config.lineas || []
   const filtrados = productos.filter(
@@ -37,6 +48,7 @@ export default function Inventario() {
       (!soloBajo || bajoStock(p)),
   )
   const valorTotal = productos.reduce((s, p) => s + Math.max(0, n(p.stock)) * n(p.costoPromedio), 0)
+  const avisos = diagnosticarInventario(productos, movimientos, config.apartadosReventa)
 
   return (
     <>
@@ -47,6 +59,7 @@ export default function Inventario() {
         </div>
         <div className="acciones">
           <button className="sec" onClick={() => setComprando(true)} disabled={!productos.length}>Registrar compra</button>
+          <button className="sec" onClick={() => setContando(true)} disabled={!productos.length}>Conteo físico</button>
           <button onClick={() => setEditando({ tipo: 'materia_prima', unidadCompra: 'unidad', unidadUso: 'unidad', factor: 1 })}>+ Nuevo producto</button>
         </div>
       </div>
@@ -54,16 +67,27 @@ export default function Inventario() {
       <div className="tarjeta">
         <div className="fila">
           <Campo label="Buscar" valor={buscar} onCambio={setBuscar} placeholder="Nombre o código" />
+          <Campo label="Escanear código" valor={scan} onCambio={setScan} onKeyDown={e => { if (e.key !== 'Enter') return
+            const encontrado = productos.find(p => String(p.codigo || '').toLowerCase() === scan.trim().toLowerCase())
+            if (encontrado) { setKardex(encontrado); setScan('') }
+            else setBuscar(scan)
+          }} placeholder="Lector o código · Enter" />
+          <div className="campo auto"><label>&nbsp;</label><button className="sec mini" onClick={() => setCamara(true)}>Usar cámara</button></div>
           <Selector label="Tipo" valor={tipo} onCambio={setTipo} opciones={opcionesTipo} vacio="Todos" />
           <div className="campo auto">
             <label>&nbsp;</label>
             <button className={soloBajo ? '' : 'sec'} onClick={() => setSoloBajo(!soloBajo)}>Solo stock bajo</button>
           </div>
         </div>
+        <div className="acciones">
+          <button className="sec mini" onClick={() => setCostos(!costos)}>Historial de costos</button>
+          <button className="sec mini" onClick={() => setEtiquetas(true)}>Etiquetas</button>
+          <button className="sec mini" onClick={() => setDiagnosticos(!diagnosticos)}>Revisar datos ({avisos.length})</button>
+        </div>
         <div className="tabla-scroll">
           <table>
             <thead>
-              <tr><th>Producto</th><th>Tipo</th><th className="num">Stock</th><th className="num">Costo / unidad de uso</th><th className="num">Valor</th><th></th></tr>
+              <tr><th>Producto</th><th>Tipo</th><th className="num">Stock / libre</th><th className="num">Costo / unidad de uso</th><th className="num">Valor</th><th></th></tr>
             </thead>
             <tbody>
               {filtrados.map((p) => (
@@ -77,6 +101,9 @@ export default function Inventario() {
                   <td className="num">
                     {num(p.stock)} {p.unidadUso}{' '}
                     {bajoStock(p) && <span className="etiqueta-tipo bajo">bajo</span>}
+                    {(() => { const reservado = reservasProducto(config.apartadosReventa, p.id, null, n(p.factor) || 1)
+                      return reservado > 0 && <div className="desglose">{num(reservado)} apartadas · {num(n(p.stock) - reservado)} libres</div> })()}
+                    <div className="desglose">{Object.entries(existenciasUbicadas(p)).filter(([,q]) => q > 0).map(([l,q]) => `${l}: ${num(q)}`).join(' · ')}</div>
                   </td>
                   <td className="num">{n(p.costoPromedio) ? usd(p.costoPromedio) : <span className="pendiente">sin costo</span>}</td>
                   <td className="num">{usd(Math.max(0, n(p.stock)) * n(p.costoPromedio))}</td>
@@ -84,6 +111,7 @@ export default function Inventario() {
                     <div className="acciones" style={{ justifyContent: 'flex-end' }}>
                       <button className="mini" onClick={() => setMoviendo({ producto: p, tipo: 'entrada' })}>Movimiento</button>
                       <button className="mini sec" onClick={() => setKardex(p)}>Kardex</button>
+                      <button className="mini sec" onClick={() => setTrasladando(p)}>Trasladar</button>
                       <button className="mini sec" onClick={() => setEditando(p)}>Editar</button>
                     </div>
                   </td>
@@ -97,10 +125,22 @@ export default function Inventario() {
         </div>
       </div>
 
+      {diagnosticos && <div className="tarjeta"><h2>Revisión de datos</h2>
+        {avisos.length ? <ul>{avisos.map((a,i) => <li key={i}>{productos.find(p => p.id === a.productoId)?.nombre}: {a.texto}</li>)}</ul>
+          : <p>No se encontraron inconsistencias en códigos, stock, costo, ubicaciones o saldo final del Kardex.</p>}</div>}
+      {(config.conteosInventario || []).length > 0 && <details className="tarjeta"><summary>Conteos anteriores ({config.conteosInventario.length})</summary>
+        {[...config.conteosInventario].reverse().map(c => <p key={c.id}>{fecha(c.fecha)} · {c.motivo} · {c.lineas.length} artículos · {c.lineas.filter(l => l.contado !== l.esperado).length} diferencias</p>)}</details>}
+      {costos && <HistorialCostos productos={productos} movimientos={movimientos} />}
+
       {editando && <ProductoForm inicial={editando} lineas={lineas} onCerrar={() => setEditando(null)} />}
       {moviendo && <MovimientoForm {...moviendo} onCerrar={() => setMoviendo(null)} />}
       {comprando && <CompraForm productos={productos} config={config} onCerrar={() => setComprando(false)} />}
       {kardex && <Kardex producto={kardex} onCerrar={() => setKardex(null)} />}
+      {contando && <ConteoForm productos={productos} onCerrar={() => setContando(false)} />}
+      {trasladando && <TrasladoForm producto={trasladando} onCerrar={() => setTrasladando(null)} />}
+      {etiquetas && <Etiquetas productos={filtrados} onCerrar={() => setEtiquetas(false)} />}
+      {camara && <EscanerCamara onCodigo={codigo => { setCamara(false); const p = productos.find(x => String(x.codigo || '').toLowerCase() === codigo.toLowerCase())
+        if (p) setKardex(p); else setBuscar(codigo) }} onCerrar={() => setCamara(false)} />}
     </>
   )
 }
@@ -115,6 +155,11 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
   async function guardar() {
     if (!p.nombre?.trim()) return alert('Escribe el nombre del producto.')
     if (!(n(p.factor) > 0)) return alert('El factor de conversión debe ser mayor que 0.')
+    if (p.codigo?.trim()) {
+      const otros = await db.productos.toArray()
+      if (otros.some(x => x.id !== p.id && String(x.codigo || '').trim().toLowerCase() === p.codigo.trim().toLowerCase()))
+        return alert('Este código ya pertenece a otro producto.')
+    }
     const datos = { ...p, nombre: p.nombre.trim(), factor: n(p.factor), lineaId: p.lineaId ? Number(p.lineaId) : null }
     if (nuevo) {
       const id = await db.productos.add({ ...datos, stock: 0, costoPromedio: 0 })
@@ -125,7 +170,10 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
         })
       }
     } else {
-      const { stock, costoPromedio, ...resto } = datos
+      const resto = { ...datos }
+      delete resto.stock
+      delete resto.costoPromedio
+      delete resto.existenciasPorUbicacion
       await db.productos.update(p.id, resto)
     }
     onCerrar()
@@ -133,6 +181,9 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
 
   async function eliminar() {
     const movs = await db.movimientos.where('productoId').equals(p.id).count()
+    const apartados = (await db.config.get('general'))?.apartadosReventa || []
+    if (apartados.some(a => a.estado === 'activo' && a.items.some(it => Number(it.productoId) === p.id)))
+      return alert('Libera o vende el apartado antes de eliminar este artículo.')
     if (!confirm(`¿Eliminar «${p.nombre}»${movs ? ` y sus ${movs} movimientos` : ''}? No se puede deshacer.`)) return
     await db.transaction('rw', db.productos, db.movimientos, async () => {
       await db.movimientos.where('productoId').equals(p.id).delete()
@@ -191,6 +242,7 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
   const [f, setF] = useState(hoy())
   const [referencia, setReferencia] = useState('')
   const [nota, setNota] = useState('')
+  const [ubicacion, setUbicacion] = useState('')
   const [proveedorId, setProveedorId] = useState('')
   const [pagadoCon, setPagadoCon] = useState('')
   const [tasaMov, setTasaMov] = useState({ tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
@@ -208,6 +260,8 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
         productoId: p.id, tipo, cantidad: cantUso,
         costoUnitario: tipo === 'entrada' ? n(costoTotal) / cantUso : undefined,
         fecha: f, referencia, nota,
+        ubicacionOrigen: tipo === 'salida' || tipo === 'merma' ? ubicacion || null : null,
+        ubicacionDestino: tipo === 'entrada' ? ubicacion || null : null,
         proveedorId: tipo === 'entrada' && proveedorId ? Number(proveedorId) : null,
         pagadoCon: tipo === 'entrada' ? pagadoCon || null : null,
         tasa: tipo === 'entrada' ? tasaMov.tasa : null,
@@ -221,7 +275,7 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
 
   return (
     <Modal titulo={`Movimiento · ${p.nombre}`} onCerrar={onCerrar}>
-      <p className="muted">Stock actual: {num(p.stock)} {p.unidadUso} · Costo promedio: {usd(p.costoPromedio)} por {p.unidadUso}</p>
+      <p className="muted">Stock actual: {num(p.stock)} {p.unidadUso} · Apartadas: {num(reservasProducto(config.apartadosReventa,p.id,null,n(p.factor)||1))} · Costo promedio: {usd(p.costoPromedio)} por {p.unidadUso}</p>
       <div className="fila">
         <Selector label="Tipo" valor={tipo} onCambio={setTipo} opciones={Object.entries(NOMBRE_MOV).map(([value, label]) => ({ value, label }))} />
         <Campo label="Fecha" tipo="date" valor={f} onCambio={setF} />
@@ -237,6 +291,9 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
       {tipo === 'entrada' && cantUso > 0 && costoTotal != null && (
         <p className="ayuda">= {num(cantUso)} {p.unidadUso} a {usd(n(costoTotal) / cantUso)} c/u</p>
       )}
+      {tipo !== 'ajuste' && <Selector label={tipo === 'entrada' ? 'Ubicación de entrada' : 'Ubicación de salida'} valor={ubicacion}
+        vacio={tipo === 'entrada' ? 'Sin asignar' : 'Automática entre ubicaciones'} onCambio={setUbicacion}
+        opciones={Object.keys(existenciasUbicadas(p)).map(l => ({ value:l, label:l }))} />}
       {tipo === 'entrada' && (
         <Selector label="Proveedor" valor={proveedorId} onCambio={setProveedorId} vacio={proveedores.length ? 'Sin proveedor' : 'Aún no hay proveedores registrados'}
           opciones={proveedores.map((x) => ({ value: x.id, label: x.nombre }))} />
@@ -257,6 +314,18 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
 
 function Kardex({ producto: p, onCerrar }) {
   const movs = useLiveQuery(() => db.movimientos.where('productoId').equals(p.id).reverse().sortBy('fecha'), [p.id], [])
+  const [corrigiendo, setCorrigiendo] = useState(null)
+  const [motivo, setMotivo] = useState('')
+  const [cantidadCorrecta, setCantidadCorrecta] = useState(null)
+  const [referenciaNueva, setReferenciaNueva] = useState('')
+  const [notaNueva, setNotaNueva] = useState('')
+  async function corregir(soloDatos) {
+    try {
+      if (soloDatos) await corregirMovimientoInventario({ movimientoId:corrigiendo.id, referencia:referenciaNueva, nota:notaNueva, motivo })
+      else await corregirCantidadMovimiento({ movimientoId:corrigiendo.id, cantidadCorrecta, motivo, fecha:hoy() })
+      setCorrigiendo(null); setMotivo('')
+    } catch (error) { alert(error.message) }
+  }
   return (
     <Modal titulo={`Kardex · ${p.nombre}`} onCerrar={onCerrar} ancho>
       <div className="tabla-scroll">
@@ -269,7 +338,7 @@ function Kardex({ producto: p, onCerrar }) {
               <tr key={m.id}>
                 <td>{fecha(m.fecha)}</td>
                 <td>{NOMBRE_MOV[m.tipo]}</td>
-                <td className="num">{m.tipo === 'entrada' ? '+' : m.tipo === 'ajuste' ? '=' : '−'}{num(m.cantidad)}</td>
+                <td className="num">{m.tipo === 'entrada' ? '+' : m.tipo === 'ajuste' ? '=' : m.tipo === 'traslado' ? '↔ ' : '−'}{num(m.cantidad)}</td>
                 <td className="num">{usd(m.costoUnitario)}</td>
                 <td className="num">{num(m.stockResultante)}</td>
                 <td className="num">{usd(m.costoPromedioResultante)}</td>
@@ -286,6 +355,11 @@ function Kardex({ producto: p, onCerrar }) {
                         {m.tasaDetalle.fecha && ' · ref. ' + fecha(m.tasaDetalle.fecha)}</>
                     )}
                   </div>}
+                  {m.tipo === 'traslado' && <div className="desglose">{m.ubicacionOrigen} → {m.ubicacionDestino}</div>}
+                  {m.correccionDe && <div className="desglose">Corrige movimiento #{m.correccionDe}</div>}
+                  {m.correccionCantidad && <div className="desglose">Cantidad rectificada a {num(m.correccionCantidad.nueva)} el {m.correccionCantidad.fecha}: {m.correccionCantidad.motivo}</div>}
+                  {(m.correcciones || []).map((c,i) => <div className="desglose" key={i}>Corrección {fecha(c.registradoEn)}: {c.motivo} · antes: {c.anterior.referencia} / {c.anterior.nota}</div>)}
+                  <button className="sec mini" onClick={() => { setCorrigiendo(m); setCantidadCorrecta(m.cantidad); setReferenciaNueva(m.referencia); setNotaNueva(m.nota) }}>Corregir</button>
                 </td>
               </tr>
             ))}
@@ -293,6 +367,17 @@ function Kardex({ producto: p, onCerrar }) {
           </tbody>
         </table>
       </div>
+      {corrigiendo && <div className="subtabla"><h3>Corregir movimiento #{corrigiendo.id}</h3>
+        <p className="ayuda">Referencia y nota conservan el valor anterior en el historial. La cantidad genera un ajuste compensatorio hoy; no modifica el monto de la factura ni el cobro de un pedido.</p>
+        <div className="fila"><Campo label="Referencia correcta" valor={referenciaNueva} onCambio={setReferenciaNueva} />
+          <Campo label="Nota correcta" valor={notaNueva} onCambio={setNotaNueva} />
+          <Campo label="Motivo obligatorio" valor={motivo} onCambio={setMotivo} /></div>
+        <div className="fila"><button className="sec" onClick={() => corregir(true)}>Guardar referencia y nota</button>
+          {['entrada','salida','merma'].includes(corrigiendo.tipo) && !corrigiendo.pedidoId && !corrigiendo.correccionCantidad && <>
+            <Campo label="Cantidad que debió registrarse" tipo="number" valor={cantidadCorrecta} onCambio={setCantidadCorrecta} />
+            <button className="sec" onClick={() => corregir(false)}>Ajustar diferencia de stock</button></>}
+          <button className="sec" onClick={() => setCorrigiendo(null)}>Cerrar</button></div>
+      </div>}
       <div className="modal-pie"><button onClick={onCerrar}>Cerrar</button></div>
     </Modal>
   )
@@ -426,4 +511,114 @@ function CompraForm({ productos, config, onCerrar }) {
       </div>
     </Modal>
   )
+}
+
+function ConteoForm({ productos, onCerrar }) {
+  const [lineas, setLineas] = useState([])
+  const [motivo, setMotivo] = useState('Conteo físico')
+  const [guardando, setGuardando] = useState(false)
+  const agregar = id => {
+    const p = productos.find(x => x.id === Number(id))
+    if (p && !lineas.some(l => l.productoId === p.id)) setLineas(ls => [...ls, { productoId:p.id, esperado:p.stock, contado:'' }])
+  }
+  async function aprobar() {
+    if (!lineas.length || lineas.some(l => l.contado === '' || l.contado == null) || !motivo.trim()) return alert('Cuenta todos los artículos seleccionados y escribe el motivo.')
+    if (!confirm(`¿Aplicar las diferencias de ${lineas.length} artículos?`)) return
+    setGuardando(true)
+    try { await registrarConteoInventario({ lineas, motivo, fecha:hoy() }); onCerrar() }
+    catch (e) { alert(e.message); setGuardando(false) }
+  }
+  return <Modal titulo="Conteo físico" onCerrar={onCerrar} ancho>
+    <p className="ayuda">Registra un conteo de varios productos. El stock se ajusta solo después de revisar y aprobar las diferencias. Si cambió durante el conteo, se detiene para que vuelvas a comprobarlo.</p>
+    <Selector label="Añadir artículo" valor="" vacio="Elegir" onCambio={agregar}
+      opciones={productos.filter(p => !lineas.some(l => l.productoId === p.id)).map(p => ({ value:p.id, label:p.nombre }))} />
+    <div className="tabla-scroll"><table><thead><tr><th>Producto</th><th className="num">Sistema</th><th>Contado</th><th className="num">Diferencia</th><th></th></tr></thead><tbody>
+      {lineas.map((l,i) => <tr key={l.productoId}><td>{productos.find(p => p.id === l.productoId)?.nombre}</td><td className="num">{num(l.esperado)}</td>
+        <td><input type="number" min="0" step="any" value={l.contado} onChange={e => setLineas(ls => ls.map((x,j) => i === j ? { ...x, contado:e.target.value } : x))} /></td>
+        <td className="num">{l.contado === '' ? '—' : num(Number(l.contado) - l.esperado)}</td>
+        <td><button className="sec mini" onClick={() => setLineas(ls => ls.filter((_,j) => i !== j))}>Quitar</button></td></tr>)}
+    </tbody></table></div>
+    <Campo label="Motivo del conteo" valor={motivo} onCambio={setMotivo} />
+    <div className="modal-pie"><button className="sec" onClick={onCerrar}>Cancelar</button><button disabled={guardando || !lineas.length} onClick={aprobar}>Aprobar ajustes</button></div>
+  </Modal>
+}
+
+function TrasladoForm({ producto, onCerrar }) {
+  const p = useLiveQuery(() => db.productos.get(producto.id), [producto.id], producto)
+  const [origen, setOrigen] = useState(UBICACION_BASE)
+  const [destino, setDestino] = useState('')
+  const [cantidad, setCantidad] = useState(null)
+  const [motivo, setMotivo] = useState('')
+  const lugares = existenciasUbicadas(p)
+  async function guardar() {
+    try { await registrarTrasladoInventario({ productoId:p.id, origen, destino, cantidad, motivo, fecha:hoy() }); onCerrar() }
+    catch (e) { alert(e.message) }
+  }
+  return <Modal titulo={`Trasladar · ${p.nombre}`} onCerrar={onCerrar}>
+    <p>{Object.entries(lugares).map(([l,q]) => `${l}: ${num(q)}`).join(' · ')}</p>
+    <div className="fila"><Selector label="Desde" valor={origen} onCambio={setOrigen} opciones={Object.keys(lugares).map(l => ({ value:l, label:l }))} />
+      <Campo label="Hasta (ubicación nueva o existente)" valor={destino} onCambio={setDestino} placeholder="Casa, caja A…" />
+      <Campo label={`Cantidad (${p.unidadUso})`} tipo="number" valor={cantidad} onCambio={setCantidad} /></div>
+    <Campo label="Motivo" valor={motivo} onCambio={setMotivo} />
+    <div className="modal-pie"><button className="sec" onClick={onCerrar}>Cancelar</button><button onClick={guardar}>Registrar traslado</button></div>
+  </Modal>
+}
+
+function HistorialCostos({ productos, movimientos }) {
+  const proveedores = useLiveQuery(() => db.proveedores.toArray(), [], [])
+  const compras = movimientos.filter(m => m.tipo === 'entrada' && m.compra).sort((a,b) => b.id - a.id)
+  return <div className="tarjeta"><h2>Costos por compra</h2><div className="tabla-scroll"><table><thead><tr><th>Fecha</th><th>Artículo</th><th>Proveedor</th><th>Factura</th><th>Delivery asignado</th><th className="num">Cantidad</th><th className="num">Costo final por unidad</th></tr></thead><tbody>
+    {compras.map(m => <tr key={m.id}><td>{fecha(m.fecha)}</td><td>{productos.find(p => p.id === m.productoId)?.nombre || 'Eliminado'}</td>
+      <td>{proveedores.find(p => p.id === m.proveedorId)?.nombre || 'Sin proveedor'}</td><td>{m.referencia || '—'}</td>
+      <td>{importe(m.compra.delivery, m.compra.monedaFactura)}</td><td className="num">{num(m.cantidad)}</td><td className="num">{usd(m.costoUnitario)}</td></tr>)}
+    {!compras.length && <tr><td colSpan={7}>No hay compras con factura registradas.</td></tr>}
+  </tbody></table></div></div>
+}
+
+function Etiquetas({ productos, onCerrar }) {
+  return <Modal titulo="Etiquetas de inventario" onCerrar={onCerrar} ancho>
+    <p className="ayuda">Imprime etiquetas de los artículos filtrados que tengan código. Puedes leerlos con un lector o escribirlos en Inventario.</p>
+    <div className="etiquetas-imprimir">{productos.filter(p => p.codigo).map(p => { const codigo = codigo39(p.codigo)
+      return <div className="etiqueta-inventario" key={p.id}>
+        <strong>{p.nombre}</strong>{codigo && <svg viewBox={`0 0 ${codigo.ancho} 55`} role="img" aria-label={`Código de barras ${p.codigo}`} style={{ width:'100%',height:55 }}>
+          <rect width={codigo.ancho} height="55" fill="white" />
+          {codigo.barras.map((b,i) => <rect key={i} x={b.x} y="2" width={b.ancho} height="50" fill="black" />)}</svg>}
+        <span>{p.codigo}</span>{!codigo && <small>Este código tiene caracteres que no admite Code 39; se imprime solo el texto.</small>}
+        <small>{p.unidadUso}</small></div> })}
+      {!productos.some(p => p.codigo) && <p>Asigna códigos a los productos antes de imprimir.</p>}</div>
+    <div className="modal-pie"><button className="sec" onClick={onCerrar}>Cerrar</button><button disabled={!productos.some(p => p.codigo)} onClick={() => window.print()}>Imprimir etiquetas</button></div>
+  </Modal>
+}
+
+function EscanerCamara({ onCodigo, onCerrar }) {
+  const video = useRef(null)
+  const recibir = useRef(onCodigo)
+  useEffect(() => { recibir.current = onCodigo }, [onCodigo])
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let activo = true, stream, timer
+    async function iniciar() {
+      if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+        setError('Este navegador no permite leer códigos con la cámara. Usa el lector o escribe el código.')
+        return
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' } })
+        if (!activo) { stream.getTracks().forEach(t => t.stop()); return }
+        video.current.srcObject = stream
+        await video.current.play()
+        const detector = new window.BarcodeDetector()
+        timer = setInterval(async () => {
+          if (!activo || !video.current || video.current.readyState < 2) return
+          try { const encontrados = await detector.detect(video.current)
+            if (encontrados[0]?.rawValue) { activo = false; recibir.current(encontrados[0].rawValue) }
+          } catch { /* Un cuadro ilegible no termina el escaneo. */ }
+        }, 500)
+      } catch { setError('No se pudo activar la cámara. Comprueba el permiso del navegador.') }
+    }
+    iniciar()
+    return () => { activo = false; clearInterval(timer); stream?.getTracks().forEach(t => t.stop()) }
+  }, [])
+  return <Modal titulo="Escanear código" onCerrar={onCerrar}><video ref={video} playsInline muted style={{ width:'100%' }} />
+    {error && <p className="pendiente">{error}</p>}<div className="modal-pie"><button onClick={onCerrar}>Cerrar</button></div></Modal>
 }
