@@ -491,6 +491,7 @@ function CompraForm({ productos, config, onCerrar }) {
         {centavosFactura(c.delivery) > 0 && lineas.length > 1 && <Selector label="Repartir el delivery" valor={c.reparto} onCambio={v => set('reparto', v)}
           opciones={[{ value: 'costo', label: 'Según el importe de cada material' }, { value: 'igual', label: 'En partes iguales' }]} />}
         <SelectorPago valor={c.pagadoCon} onCambio={(v) => set('pagadoCon', v)} metodos={config.metodosPago || []} />
+        {c.pagadoCon === 'credito' && <Campo label="Vencimiento de la factura" tipo="date" valor={c.vencimiento || ''} onCambio={v => set('vencimiento', v)} />}
         {requiereMonedaPago(c.pagadoCon) && <Selector label="Moneda del pago" valor={c.monedaPago} vacio="Elige USD o Bs"
           onCambio={v => set('monedaPago', v)} opciones={monedas} />}
         {monedaPagoFija && <p className="ayuda">Moneda del pago: <strong>{monedaPagoFija}</strong></p>}
