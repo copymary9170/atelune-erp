@@ -4,7 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db, registrarVentaReventa } from '../db.js'
 import { Campo, Selector, useConfig } from '../components/ui.jsx'
 import { prepararVentaInventario } from '../lib/venta-inventario.js'
-import { calcularCarritoReventa } from '../lib/carrito-reventa.js'
+import { calcularCarritoReventa, precioMinimoReventa } from '../lib/carrito-reventa.js'
 import { equivalenteBs } from '../lib/pagos.js'
 import { monedaMetodoPago } from '../lib/pagos.js'
 import { calcularCobro } from '../lib/cobros.js'
@@ -98,13 +98,15 @@ export default function Reventa() {
       <p className="ayuda">El 40 % que elegiste se aplica al costo promedio de Inventario, incluido el delivery de las compras. Por cada $6 de costo, el precio es $10 y la ganancia $4.</p>
     </div>
     <div className="tarjeta"><h2>Artículos disponibles</h2><div className="tabla-scroll"><table>
-      <thead><tr><th>Artículo</th><th className="num">Stock</th><th className="num">Costo por unidad</th><th className="num">Precio al detal</th><th className="num">Ganancia por unidad</th></tr></thead>
+      <thead><tr><th>Artículo</th><th className="num">Stock</th><th className="num">Costo por unidad</th><th className="num">Mínimo para cubrir costo</th><th className="num">Precio al detal</th><th className="num">Ganancia por unidad</th></tr></thead>
       <tbody>{productos.map(p => { const s = propuesta(p); return <tr key={p.id}>
         <td>{p.nombre}</td><td className="num">{num(p.stock)} {p.unidadUso}</td>
         <td className="num">{Number(p.costoPromedio) > 0 ? usd(p.costoPromedio) : 'Sin costo registrado'}</td>
+        <td className="num">{Number(p.costoPromedio) > 0 ? usd(precioMinimoReventa(p.costoPromedio)) : '—'}</td>
         <td className="num">{s ? usd(s.precioUnitario) : 'Pendiente'}</td>
         <td className="num">{s ? usd(s.gananciaUnitario) : '—'}</td></tr> })}
-        {!productos.length && <tr><td colSpan={5}>Todavía no hay artículos. Registra la compra en Inventario.</td></tr>}</tbody></table></div>
+        {!productos.length && <tr><td colSpan={6}>Todavía no hay artículos. Registra la compra en Inventario.</td></tr>}</tbody></table></div>
+      <p className="ayuda">El mínimo cubre el costo promedio registrado en Inventario, incluido el delivery distribuido en la compra. Se redondea hacia arriba al centavo; vender al mínimo deja ganancia cercana a cero.</p>
     </div>
     <div className="tarjeta"><h2>Registrar venta</h2>
       {items.map((item, i) => {
@@ -133,6 +135,8 @@ export default function Reventa() {
             </>}
           </div>
           {normal && <p className="ayuda">Precio normal: {usd(normal.precioUnitario)} por {normal.unidad}
+            {linea && <> · Mínimo para cubrir costo: <strong>{usd(linea.precioMinimoUnitario)}</strong> por {linea.unidad}</>}
+            {linea?.promocion && <> · Mínimo del grupo de {linea.promocion.cantidad}: <strong>{usd(linea.promocion.precioMinimoGrupo)}</strong></>}
             {linea && <> · Importe: <strong>{usd(linea.venta)}</strong> · Costo: {usd(linea.costo)} · Ganancia: {usd(linea.ganancia)}
               {linea.promocion?.grupos > 0 && ` · ${linea.promocion.grupos} grupo(s) de ${linea.promocion.cantidad} por ${usd(linea.promocion.precio)}`}
               {linea.venta < linea.costo && <strong className="pendiente"> · Por debajo del costo</strong>}</>}</p>}
@@ -168,10 +172,10 @@ export default function Reventa() {
         <h3>Vista previa · aún no se ha registrado</h3>
         <p>Fecha: {venta.fecha} · Cliente: {venta.cliente.trim() || 'Sin nombre'}</p>
         <div className="tabla-scroll"><table><thead><tr><th>Artículo</th><th className="num">Cantidad</th><th>Promoción</th>
-          <th className="num">Costo USD</th><th className="num">Venta USD</th><th className="num">Ganancia USD</th></tr></thead>
+          <th className="num">Costo USD</th><th className="num">Mínimo por unidad</th><th className="num">Venta USD</th><th className="num">Ganancia USD</th></tr></thead>
           <tbody>{carrito.lineas.map(l => <tr key={l.productoId}><td>{l.nombre}</td><td className="num">{num(l.cantidad)} {l.unidad}</td>
             <td>{l.promocion?.grupos > 0 ? `${l.promocion.grupos} grupo(s) de ${l.promocion.cantidad} por ${usd(l.promocion.precio)}` : 'Sin promoción aplicada'}</td>
-            <td className="num">{usd(l.costo)}</td><td className="num">{usd(l.venta)}</td>
+            <td className="num">{usd(l.costo)}</td><td className="num">{usd(l.precioMinimoUnitario)}{l.promocion && <small> · Grupo: {usd(l.promocion.precioMinimoGrupo)}</small>}</td><td className="num">{usd(l.venta)}</td>
             <td className="num">{usd(l.ganancia)}{l.venta < l.costo && <strong className="pendiente"> · Pérdida</strong>}</td></tr>)}</tbody></table></div>
         <p>Tasa: {TIPOS_TASA[venta.tipoTasa]?.nombre || venta.tipoTasa} · {Number(venta.tasa).toFixed(4)} Bs/USD
           {venta.tasaDetalle?.fecha && ` · Valor del ${venta.tasaDetalle.fecha}`}

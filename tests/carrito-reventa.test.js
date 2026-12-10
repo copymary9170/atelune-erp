@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { calcularCarritoReventa } from '../src/lib/carrito-reventa.js'
+import { calcularCarritoReventa, precioMinimoReventa } from '../src/lib/carrito-reventa.js'
 
 const productos = [
   { id: 1, nombre: 'Papel bond', stock: 1000, costoPromedio: 0.02, factor: 500, unidadUso: 'hoja', unidadCompra: 'resma' },
@@ -14,6 +14,9 @@ test('suma artículos distintos, promoción por grupo y un solo total', () => {
   ], productos, 40)
   assert.equal(carrito.lineas[0].venta, 0.08)
   assert.equal(carrito.lineas[1].promocion.grupos, 1)
+  assert.equal(carrito.lineas[1].precioMinimoUnitario, 0.28)
+  assert.equal(carrito.lineas[1].promocion.precioMinimoGrupo, 0.83)
+  assert.equal(precioMinimoReventa(0.275), 0.28)
   assert.equal(carrito.lineas[1].venta, 1.46) // 3 por $1 y el pliego restante a $0,46
   assert.equal(carrito.total, 1.54)
   assert.equal(carrito.costo, 1.14)
