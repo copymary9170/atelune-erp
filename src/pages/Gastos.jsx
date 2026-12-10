@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, codigoPedido } from '../db.js'
+import { db, codigoPedido, guardarPagoFactura } from '../db.js'
+import { facturasPorPagar } from '../lib/proveedores-facturas.js'
 import { Campo, Modal, Selector, SelectorPago, useConfig } from '../components/ui.jsx'
 import { CATEGORIAS_GASTO } from '../lib/contabilidad.js'
 import TasaOperacion from '../components/TasaOperacion.jsx'
@@ -46,6 +47,7 @@ export default function Gastos() {
     porCategoria.set(cat, (porCategoria.get(cat) || 0) + n(g.monto))
   }
   const deudas = [...porPagarPorProveedor(movimientos, gastos)].filter(([, v]) => Math.abs(v) > 0.004)
+  const facturas = facturasPorPagar(movimientos, gastos)
   const nombreProv = (id) => proveedores.find((p) => p.id === id)?.nombre ?? 'Sin proveedor'
 
   return (
@@ -56,6 +58,15 @@ export default function Gastos() {
           <p>Gastos del negocio, pagos a proveedores, retiros y aportes. Cada registro genera su asiento contable.</p>
         </div>
         <button onClick={() => setEditando({ tipo: 'gasto', fecha: hoy(), categoria: (config.categoriasGasto || CATEGORIAS_GASTO)[0], pagadoCon: config.metodosPago?.[0]?.nombre ?? '' })}>+ Registrar</button>
+      </div>
+
+      <div className="tarjeta tabla-scroll">
+        <h2>Facturas de compras a crédito</h2>
+        <p className="ayuda">Las compras anteriores al seguimiento por factura se muestran individualmente. Los pagos antiguos sin factura asignada figuran en el saldo general del proveedor.</p>
+        <table><thead><tr><th>Proveedor</th><th>Factura</th><th>Vence</th><th className="num">Total</th><th className="num">Pagado</th><th className="num">Pendiente</th></tr></thead><tbody>
+          {facturas.filter(f => f.saldo > 0.004).map(f => <tr key={f.id}><td>{nombreProv(f.proveedorId)}</td><td>{f.referencia || 'Sin número'}{f.legado ? ' · compra anterior' : ''}</td><td>{f.vencimiento ? fecha(f.vencimiento) : 'Sin fecha'}</td><td className="num">{usd(f.total)}</td><td className="num">{usd(f.pagado)}</td><td className="num">{usd(f.saldo)}</td></tr>)}
+          {!facturas.some(f => f.saldo > 0.004) && <tr><td colSpan={6} className="vacio">No hay facturas pendientes.</td></tr>}
+        </tbody></table>
       </div>
 
       <div className="grid g3">
@@ -99,12 +110,12 @@ export default function Gastos() {
         </table>
       </div>
 
-      {editando && <GastoForm inicial={editando} config={config} proveedores={proveedores} onCerrar={() => setEditando(null)} />}
+      {editando && <GastoForm inicial={editando} config={config} proveedores={proveedores} facturas={facturas} onCerrar={() => setEditando(null)} />}
     </>
   )
 }
 
-export function GastoForm({ inicial, config, proveedores, onCerrar }) {
+export function GastoForm({ inicial, config, proveedores, facturas = [], onCerrar }) {
   const [g, setG] = useState(inicial)
   const [guardando, setGuardando] = useState(false)
   const set = (k, v) => setG((x) => ({ ...x, [k]: v }))
@@ -118,6 +129,7 @@ export function GastoForm({ inicial, config, proveedores, onCerrar }) {
     if (!(n(g.monto) > 0)) return alert('Escribe el monto en $.')
     if (g.tipo !== 'gasto' && (!g.pagadoCon || g.pagadoCon === 'credito')) return alert('Elige con qué método se pagó.')
     if (g.tipo === 'pago_proveedor' && !g.proveedorId) return alert('Elige el proveedor.')
+    if (g.tipo === 'pago_proveedor' && !g.facturaId && nuevo) return alert('Elige la factura que estás pagando.')
     if (aPersona && !g.personaId) return alert('Elige la persona.')
     const persona = personas(config).find((p) => p.id === Number(g.personaId))
     const datos = {
@@ -133,7 +145,8 @@ export function GastoForm({ inicial, config, proveedores, onCerrar }) {
       validarFechaOperacion(g.fecha)
       if (nuevo || g.monto !== inicial.monto || g.tasa !== inicial.tasa || g.pagadoCon !== inicial.pagadoCon)
         datos.montoBs = congelarConversion(g.monto, g.tasa, g.pagadoCon)
-      await db.gastos.put(datos)
+      if (datos.tipo === 'pago_proveedor' && datos.facturaId) await guardarPagoFactura(datos)
+      else await db.gastos.put(datos)
       onCerrar()
     } catch (error) {
       alert(error.message)
@@ -154,6 +167,9 @@ export function GastoForm({ inicial, config, proveedores, onCerrar }) {
         <Selector label="Proveedor" valor={g.proveedorId ?? ''} onCambio={(v) => set('proveedorId', v)}
           vacio={g.tipo === 'gasto' ? 'Ninguno' : 'Elegir…'} opciones={proveedores.map((p) => ({ value: p.id, label: p.nombre }))} />
       )}
+      {g.tipo === 'pago_proveedor' && <Selector label="Factura de compra" valor={g.facturaId || ''} vacio="Elegir factura…" onCambio={v => set('facturaId', v)}
+        opciones={facturas.filter(f => Number(f.proveedorId) === Number(g.proveedorId) && (f.saldo > 0.004 || f.id === g.facturaId))
+          .map(f => ({ value:f.id, label:`${f.referencia || 'Sin número'} · ${f.fecha} · pendiente ${usd(f.saldo)}` }))} />}
       {aPersona && (
         <div className="fila">
           <Selector label="Persona" valor={g.personaId ?? ''} onCambio={(v) => set('personaId', v)} vacio="Elegir…"
