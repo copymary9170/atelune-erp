@@ -8,7 +8,8 @@ const fechaValida = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) 
 
 export function resumenSaldoPedido(pedido) {
   const abonos = (pedido.abonos || []).filter(a => !a.anulado)
-  if (importe(pedido.total) === null || abonos.some(a => importe(a.monto) === null)) return null
+  if (importe(pedido.total) === null || abonos.some(a => a.reembolsoReventa ?
+    !(typeof a.monto === 'number' && Number.isFinite(a.monto) && a.monto < 0) : importe(a.monto) === null)) return null
   const cobrado = red(abonos.reduce((s, a) => s + a.monto, 0))
   const total = red(pedido.total)
   if (![total, cobrado].every(v => Number.isSafeInteger(Math.round(v * 100)))) return null
