@@ -8,6 +8,7 @@ import { bajoStock } from './Inventario.jsx'
 import { codigo, ESTADOS } from './Cotizaciones.jsx'
 import { n, saldoPedido, personas } from '../lib/calc.js'
 import { usd, num, fecha, hoy } from '../lib/format.js'
+import { facturasPorPagar } from '../lib/proveedores-facturas.js'
 
 function Icono({ d, tono = '' }) {
   return (
@@ -26,12 +27,16 @@ export default function Inicio() {
   const datosC = useLiveQuery(() => datosContables(), [], null)
   const resMes = useMemo(() => (datosC ? estadoResultados(generarAsientos(datosC), datosC.config, hoy().slice(0, 8) + '01', hoy()) : null), [datosC])
   const cots = useLiveQuery(() => db.cotizaciones.orderBy('numero').reverse().toArray(), [], [])
+  const movimientos = useLiveQuery(() => db.movimientos.toArray(), [], [])
+  const gastos = useLiveQuery(() => db.gastos.toArray(), [], [])
 
   const mes = hoy().slice(0, 7)
   const delMes = cots.filter((c) => c.fecha?.startsWith(mes))
   const aprobadasMes = delMes.filter((c) => c.estado === 'aprobada')
   const valorInv = productos.reduce((s, p) => s + Math.max(0, n(p.stock)) * n(p.costoPromedio), 0)
   const bajos = productos.filter(bajoStock)
+  const facturasVencidas = facturasPorPagar(movimientos, gastos)
+    .filter(f => f.saldo > .004 && f.vencimiento && f.vencimiento < hoy())
 
   const activosPed = pedidos.filter((p) => !['entregado', 'cancelado'].includes(p.estado))
     .sort((a, b) => (a.fechaEntrega || '9999') < (b.fechaEntrega || '9999') ? -1 : 1)
@@ -56,6 +61,15 @@ export default function Inicio() {
           <p>Resumen de hoy, {fecha(hoy())}</p>
         </div>
         <Link className="boton" to="/cotizaciones">Nueva cotización →</Link>
+      </div>
+
+      <div className="tarjeta"><div className="encabezado"><h2>Acciones de hoy</h2><Link to="/tesoreria">Revisar tesorería →</Link></div>
+        <ul>
+          <li><Link to="/pedidos">{usd(porCobrar)} pendiente por cobrar</Link>; es una cuenta por cobrar, no efectivo disponible.</li>
+          <li><Link to="/gastos">{facturasVencidas.length} factura(s) de proveedor vencida(s)</Link>{facturasVencidas.length > 0 && ` · ${usd(facturasVencidas.reduce((s,f) => s + f.saldo,0))}`}.</li>
+          <li><Link to="/inventario">{bajos.length} artículo(s) bajo mínimo</Link>.</li>
+          <li><Link to="/tesoreria">Conciliar saldos y revisar dinero libre para reposición</Link>.</li>
+        </ul>
       </div>
 
       <div className="grid g4">
