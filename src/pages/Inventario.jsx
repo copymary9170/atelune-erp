@@ -235,6 +235,7 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
 }
 
 function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
+  const compras = useLiveQuery(() => db.movimientos.where('productoId').equals(p.id).toArray(), [p.id], [])
   const [tipo, setTipo] = useState(tipoInicial)
   const [unidad, setUnidad] = useState('compra')
   const [cantidad, setCantidad] = useState(null)
@@ -242,6 +243,9 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
   const [f, setF] = useState(hoy())
   const [referencia, setReferencia] = useState('')
   const [nota, setNota] = useState('')
+  const [loteCompraId, setLoteCompraId] = useState('')
+  const [causaMerma, setCausaMerma] = useState('')
+  const [reclamoEstado, setReclamoEstado] = useState('sin_reclamo')
   const [ubicacion, setUbicacion] = useState('')
   const [proveedorId, setProveedorId] = useState('')
   const [pagadoCon, setPagadoCon] = useState('')
@@ -260,6 +264,8 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
         productoId: p.id, tipo, cantidad: cantUso,
         costoUnitario: tipo === 'entrada' ? n(costoTotal) / cantUso : undefined,
         fecha: f, referencia, nota,
+        loteCompraId: tipo === 'merma' ? loteCompraId : null,
+        causaMerma: tipo === 'merma' ? causaMerma : '', reclamoEstado: tipo === 'merma' ? reclamoEstado : null,
         ubicacionOrigen: tipo === 'salida' || tipo === 'merma' ? ubicacion || null : null,
         ubicacionDestino: tipo === 'entrada' ? ubicacion || null : null,
         proveedorId: tipo === 'entrada' && proveedorId ? Number(proveedorId) : null,
@@ -291,6 +297,14 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
       {tipo === 'entrada' && cantUso > 0 && costoTotal != null && (
         <p className="ayuda">= {num(cantUso)} {p.unidadUso} a {usd(n(costoTotal) / cantUso)} c/u</p>
       )}
+      {tipo === 'merma' && <>
+        <Selector label="Compra de origen (si se conoce)" valor={loteCompraId} vacio="No identificada" onCambio={setLoteCompraId}
+          opciones={compras.filter(m => m.tipo === 'entrada' && !m.pedidoId).map(m => ({ value:m.id, label:`${m.fecha} · ${m.referencia || 'sin referencia'} · ${num(m.cantidad)} ${p.unidadUso}` }))} />
+        <Campo label="Causa de la merma" valor={causaMerma} onCambio={setCausaMerma} placeholder="Dañado en entrega, impresión fallida…" />
+        <Selector label="Reclamo al proveedor" valor={reclamoEstado} onCambio={setReclamoEstado} opciones={[
+          { value:'sin_reclamo', label:'Sin reclamo' }, { value:'pendiente', label:'Pendiente' },
+          { value:'aceptado', label:'Aceptado' }, { value:'rechazado', label:'Rechazado' }]} />
+      </>}
       {tipo !== 'ajuste' && <Selector label={tipo === 'entrada' ? 'Ubicación de entrada' : 'Ubicación de salida'} valor={ubicacion}
         vacio={tipo === 'entrada' ? 'Sin asignar' : 'Automática entre ubicaciones'} onCambio={setUbicacion}
         opciones={Object.keys(existenciasUbicadas(p)).map(l => ({ value:l, label:l }))} />}
@@ -356,6 +370,8 @@ function Kardex({ producto: p, onCerrar }) {
                     )}
                   </div>}
                   {m.tipo === 'traslado' && <div className="desglose">{m.ubicacionOrigen} → {m.ubicacionDestino}</div>}
+                  {m.tipo === 'merma' && <div className="desglose">{m.loteCompraId ? `Compra #${m.loteCompraId} · costo original ${usd(m.costoLoteUnitario)}/unidad · ` : 'Compra no identificada · '}
+                    {m.causaMerma || 'Causa no indicada'} · reclamo: {m.reclamoEstado || 'sin reclamo'} · pérdida contable {usd(Number(m.cantidad) * Number(m.costoUnitario))}</div>}
                   {m.correccionDe && <div className="desglose">Corrige movimiento #{m.correccionDe}</div>}
                   {m.correccionCantidad && <div className="desglose">Cantidad rectificada a {num(m.correccionCantidad.nueva)} el {m.correccionCantidad.fecha}: {m.correccionCantidad.motivo}</div>}
                   {(m.correcciones || []).map((c,i) => <div className="desglose" key={i}>Corrección {fecha(c.registradoEn)}: {c.motivo} · antes: {c.anterior.referencia} / {c.anterior.nota}</div>)}

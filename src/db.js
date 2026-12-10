@@ -118,6 +118,7 @@ export const CONFIG_INICIAL = {
   conteosInventario: [],
   conversionesDinero: [], conciliacionesDinero: [], saldosInicialesDinero: {},
   cotizacionesReposicion: {},
+  cortesGestion: {},
   ultimoRespaldo: null,
 }
 
@@ -206,11 +207,22 @@ export async function tasaVigente(tipo = 'bcv_usd', fechaMax = '9999-12-31') {
 
 // ---------- Inventario ----------
 
-export async function registrarMovimiento({ productoId, tipo, cantidad, costoUnitario, fecha, referencia, nota, pedidoId, proveedorId, pagadoCon, origen, tasa, tasaDetalle, compra, apartadoId, ubicacionOrigen, ubicacionDestino, conteoId, correccionDe, registradoEn = new Date().toISOString() }) {
+export async function registrarMovimiento({ productoId, tipo, cantidad, costoUnitario, fecha, referencia, nota, pedidoId, proveedorId, pagadoCon, origen, tasa, tasaDetalle, compra, apartadoId, ubicacionOrigen, ubicacionDestino, conteoId, correccionDe, loteCompraId, causaMerma, reclamoEstado, registradoEn = new Date().toISOString() }) {
   if (fecha != null) validarFechaOperacion(fecha)
   return db.transaction('rw', db.productos, db.movimientos, db.config, async () => {
     const p = await db.productos.get(productoId)
     if (!p) throw new Error('Producto no encontrado')
+    let costoLoteUnitario = null
+    if (tipo === 'merma' && loteCompraId) {
+      const entradas = await db.movimientos.where('productoId').equals(productoId).toArray()
+      const lote = entradas.find(m => m.id === Number(loteCompraId) && m.tipo === 'entrada')
+      if (!lote) throw new Error('El lote de compra no corresponde al artículo.')
+      costoLoteUnitario = Number(lote.costoUnitario)
+      const acumulada = entradas.filter(m => m.tipo === 'merma' && m.loteCompraId === lote.id)
+        .reduce((s,m) => s + Number(m.cantidad), 0)
+      if (acumulada + Number(cantidad) > Number(lote.cantidad) + 1e-9)
+        throw new Error('La merma asociada supera las unidades del lote comprado.')
+    }
     const r = aplicarMovimiento(p, { tipo, cantidad, costoUnitario })
     const c = await getConfig()
     const reservadas = reservasProducto(c.apartadosReventa, productoId, apartadoId, Number(p.factor) || 1)
@@ -238,6 +250,8 @@ export async function registrarMovimiento({ productoId, tipo, cantidad, costoUni
       origen: origen ?? null,
       ubicacionOrigen: ubicacionOrigen || null, ubicacionDestino: ubicacionDestino || null,
       conteoId: conteoId || null, correccionDe: correccionDe || null,
+      ...(tipo === 'merma' ? { loteCompraId:Number(loteCompraId) || null,
+        costoLoteUnitario, causaMerma:String(causaMerma || '').trim(), reclamoEstado:reclamoEstado || 'sin_reclamo' } : {}),
       stockResultante: r.stock,
       costoPromedioResultante: r.costoPromedio,
     })
@@ -691,6 +705,15 @@ export async function datosContables() {
   return { pedidos, movimientos, gastos, activos, manuales, productos, config }
 }
 
+export async function guardarCorteGestion(corte) {
+  return db.transaction('rw', db.config, async () => {
+    const c = await getConfig()
+    if (c.cortesGestion?.[corte.mes]) throw new Error('Este mes ya tiene un corte guardado.')
+    await db.config.update('general', { cortesGestion:{ ...c.cortesGestion, [corte.mes]:{
+      ...corte, registradoEn:new Date().toISOString() } } })
+  })
+}
+
 // ---------- Agregar datos sin borrar ----------
 // Agrega productos y activos de un archivo de carga. No toca lo existente:
 // si ya hay uno con el mismo nombre, se omite. No crea movimientos de inventario
@@ -873,7 +896,7 @@ export async function liberarApartadoReventa(id) {
 }
 
 /** Devuelve una cantidad de una línea; el reembolso de pagos cobrados se registra en la misma operación. */
-export async function registrarDevolucionReventa({ pedidoId, indice, cantidad, recuperable, fecha, metodo }) {
+export async function registrarDevolucionReventa({ pedidoId, indice, cantidad, recuperable, fecha, metodo, importeReembolsoBs }) {
   validarFechaOperacion(fecha)
   return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.cobrosPendientes, db.config, async () => {
     const p = await db.pedidos.get(Number(pedidoId))
@@ -891,8 +914,13 @@ export async function registrarDevolucionReventa({ pedidoId, indice, cantidad, r
     if (reintegrar > 0 && !String(metodo || '').trim()) throw new Error('Indica el método usado para devolver el dinero cobrado.')
     if (reintegrar > 0 && !(await getConfig()).metodosPago?.some(m => m.nombre === metodo.trim()))
       throw new Error('Selecciona un método de reembolso configurado.')
-    const reembolsoBs = reintegrar ? equivalenteBs(reintegrar, p.tasa) : 0
-    if (reintegrar && reembolsoBs == null) throw new Error('No se pudo convertir el reembolso a bolívares.')
+    const monedaReembolso = monedaMetodoPago(metodo)
+    if (reintegrar && !monedaReembolso) throw new Error('Identifica la moneda del método de reembolso (Bs o USD).')
+    const reembolsoBs = reintegrar && monedaReembolso === 'Bs' ? Number(importeReembolsoBs) : 0
+    if (reintegrar && monedaReembolso === 'Bs' && (!Number.isFinite(reembolsoBs) || reembolsoBs <= 0 ||
+        Math.abs(reembolsoBs * 100 - Math.round(reembolsoBs * 100)) > 1e-7))
+      throw new Error('Indica los bolívares realmente entregados en el reembolso.')
+    const tasaReembolso = reintegrar && monedaReembolso === 'Bs' ? reembolsoBs / reintegrar : null
     const producto = await db.productos.get(it.productoId)
     if (!producto) throw new Error('El artículo ya no existe en Inventario.')
     const factor = it.descripcion?.endsWith(`(${producto.unidadCompra})`) ? Number(producto.factor) || 1 : 1
@@ -912,12 +940,13 @@ export async function registrarDevolucionReventa({ pedidoId, indice, cantidad, r
     precios[indice].precio = redondear(Number(precio.precio) - importe)
     if (recuperable) precios[indice].costo = redondear(Number(precio.costo) - costo)
     const abonos = [...(p.abonos || [])]
-    if (reintegrar > 0) abonos.push({ monto: -reintegrar, montoBs: -reembolsoBs,
-      metodo: metodo.trim(), tasa: p.tasa, tasaDetalle: p.tasaDetalle, fecha,
+    if (reintegrar > 0) abonos.push({ monto: -reintegrar, montoBs: monedaReembolso === 'Bs' ? -reembolsoBs : null,
+      metodo: metodo.trim(), tasa: tasaReembolso, tasaDetalle: tasaReembolso ? { tipo:'reembolso_real', fecha } : null, fecha,
       reembolsoReventa: true, registradoEn })
     const devolucionesReventa = [...(p.devolucionesReventa || []), { indice, cantidad: q,
       productoId: producto.id, importe, costo, recuperable: !!recuperable, reintegrar,
-      metodo: reintegrar ? metodo.trim() : null, fecha, registradoEn }]
+      metodo: reintegrar ? metodo.trim() : null, reembolsoBs: monedaReembolso === 'Bs' ? reembolsoBs : null,
+      tasaReembolso, fecha, registradoEn }]
     await db.pedidos.update(p.id, { items, precios, total: nuevoTotal, subtotal: nuevoTotal,
       totalBs: equivalenteBs(nuevoTotal, p.tasa), costoTotal: recuperable ? redondear(p.costoTotal - costo) : p.costoTotal,
       ganancia: redondear(nuevoTotal - (recuperable ? p.costoTotal - costo : p.costoTotal)),

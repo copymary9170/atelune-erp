@@ -97,6 +97,7 @@ export function PedidoDetalle() {
   const [abonando, setAbonando] = useState(false)
   const [ocupado, setOcupado] = useState(false)
   const [mensajePago, setMensajePago] = useState('')
+  const [documento, setDocumento] = useState(null)
 
   if (p === undefined) return <p className="muted">Cargando…</p>
   if (p === null) return <p>No se encontró el pedido.</p>
@@ -151,6 +152,22 @@ export function PedidoDetalle() {
         </div>
         <Campo label="Notas de producción" tipo="textarea" valor={p.notas} onCambio={(v) => actualizar({ notas: v })}
           placeholder="Colores, tipografía, archivos del cliente, enlace a la carpeta de diseño…" />
+      </div>
+
+      <div className="tarjeta"><h2>Documento comercial emitido fuera de Atelune</h2>
+        <p className="ayuda">Registra la referencia del documento que realmente emitiste. Este formulario no emite facturas ni determina obligaciones fiscales.</p>
+        <div className="fila">
+          <Selector label="Tipo" valor={(documento ?? p.documentoExterno)?.tipo || ''} vacio="Sin documento" onCambio={tipo => setDocumento(x => ({ ...(x ?? p.documentoExterno), tipo }))}
+            opciones={[{value:'factura',label:'Factura externa'},{value:'nota_entrega',label:'Nota de entrega'},{value:'recibo',label:'Recibo externo'},{value:'otro',label:'Otro'}]} />
+          <Campo label="Número" valor={(documento ?? p.documentoExterno)?.numero || ''} onCambio={numero => setDocumento(x => ({ ...(x ?? p.documentoExterno), numero }))} />
+          <Campo label="Fecha del documento" tipo="date" valor={(documento ?? p.documentoExterno)?.fecha || ''} onCambio={fecha => setDocumento(x => ({ ...(x ?? p.documentoExterno), fecha }))} />
+          <Campo label="RIF del receptor, si consta" valor={(documento ?? p.documentoExterno)?.rif || ''} onCambio={rif => setDocumento(x => ({ ...(x ?? p.documentoExterno), rif }))} />
+        </div>
+        <button className="sec" disabled={!documento} onClick={async () => {
+          if (documento?.tipo && (!documento.numero?.trim() || !documento.fecha)) return setMensajePago('Escribe número y fecha del documento.')
+          await actualizar({ documentoExterno:documento?.tipo ? { ...documento, registradoEn:new Date().toISOString() } : null })
+          setDocumento(null); setMensajePago('Referencia del documento guardada.')
+        }}>Guardar referencia</button>
       </div>
 
       <div className="grid g2">

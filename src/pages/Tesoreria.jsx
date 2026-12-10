@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, guardarSaldoInicialDinero, registrarConversionDinero, registrarConciliacionDinero, guardarCotizacionReposicion } from '../db.js'
 import { Campo, Selector, useConfig } from '../components/ui.jsx'
-import { libroTesoreria, calcularConversion, resumenReposicion } from '../lib/tesoreria.js'
+import { libroTesoreria, calcularConversion, resumenReposicion, cajaComprometida } from '../lib/tesoreria.js'
+import { facturasPorPagar } from '../lib/proveedores-facturas.js'
 import { monedaMetodoPago } from '../lib/pagos.js'
 import { hoy, usd, bs, num } from '../lib/format.js'
 
@@ -21,6 +22,8 @@ export default function Tesoreria() {
   const [conciliacion, setConciliacion] = useState({ metodo:'', saldoReal:null, fecha:hoy(), nota:'' })
   const [cotizacion, setCotizacion] = useState({ productoId:'', costoUnitario:null, fecha:hoy(), proveedor:'' })
   const [mensaje, setMensaje] = useState('')
+  const [tasaEscenario, setTasaEscenario] = useState('')
+  const [reserva, setReserva] = useState('0')
   const [ocupado, setOcupado] = useState(false)
   const datos = { pedidos, gastos, movimientos, conversiones:config.conversionesDinero || [] }
   const listos = !!(pedidos && gastos && movimientos && productos)
@@ -29,6 +32,20 @@ export default function Tesoreria() {
     Math.max(0, Number(r.producto.stockMinimo) + 1 - Number(r.producto.stock || 0))), 0)
   const sinPrecio = reposicion.filter(r => r.producto.stockMinimo != null &&
     Number(r.producto.stock) <= Number(r.producto.stockMinimo) && r.costoReposicion == null)
+  const deudaCompra = facturasPorPagar(movimientos, gastos).reduce((s,f) => s + Math.max(0,f.saldo), 0)
+  const deudaGeneral = movimientos.filter(m => m.tipo === 'entrada' && m.pagadoCon === 'credito')
+    .reduce((s,m) => s + Number(m.cantidad) * Number(m.costoUnitario), 0) -
+    gastos.filter(g => g.tipo === 'pago_proveedor').reduce((s,g) => s + Number(g.monto), 0)
+  const deudaGasto = gastos.filter(g => g.tipo === 'gasto' && g.pagadoCon === 'credito').reduce((s,g) => s + Number(g.monto), 0)
+  const deudaTotal = Math.max(0, deudaGeneral + deudaGasto)
+  const saldos = listos ? metodos.filter(m => config.saldosInicialesDinero?.[m]).map(m => {
+    const a = config.saldosInicialesDinero[m]
+    return { moneda:monedaMetodoPago(m), saldo:Number(a.monto) + libroTesoreria(datos,m,a.fecha).neto }
+  }) : []
+  let caja = null
+  try { if (tasaEscenario && listos && !sinPrecio.length)
+    caja = cajaComprometida({ saldos, deudaProveedores:deudaTotal, reposicion:reponerMinimos, reserva:Number(reserva), tasa:Number(tasaEscenario) }) }
+  catch { /* La vista espera importes válidos. */ }
   let propuesta = null
   try { if (conversion.desde && conversion.hacia && conversion.entregado && conversion.recibido)
     propuesta = calcularConversion(conversion) } catch { /* La validación se muestra al guardar. */ }
@@ -74,6 +91,15 @@ export default function Tesoreria() {
             {actual != null && Math.abs(actual - c.esperado) > .005 && <strong className="pendiente"> · El historial cambió después de conciliar; revisa este cierre</strong>}
             {c.nota && ` · ${c.nota}`}</p> })}
       </div>
+    </div>
+    <div className="tarjeta"><h2>Dinero libre después de compromisos</h2>
+      <p className="ayuda">Proyección para decidir compras. Solo suma métodos con saldo inicial y moneda identificada. La deuda general descuenta pagos históricos sin asignar; la lista por factura puede ser mayor ({usd(deudaCompra)}) hasta conciliarlos. No suma cuentas por cobrar como efectivo.</p>
+      <div className="fila"><Campo label="Tasa de escenario (Bs/USD)" tipo="number" valor={tasaEscenario} onCambio={setTasaEscenario} />
+        <Campo label="Otra reserva (USD)" tipo="number" valor={reserva} onCambio={setReserva} /></div>
+      <p>Deuda total con proveedores: <strong>{usd(deudaTotal)}</strong> · Reposición de mínimos con precios conocidos: <strong>{usd(reponerMinimos)}</strong>.</p>
+      {caja && <p>En cuentas configuradas: {usd(caja.totalUsd)} y {bs(caja.totalBs)}. Equivalente: <strong>{usd(caja.disponible)}</strong>.
+        Comprometido: {usd(caja.comprometido)}. Libre estimado: <strong className={caja.libre < 0 ? 'pendiente' : ''}>{usd(caja.libre)}</strong>.</p>}
+      {(sinPrecio.length > 0 || metodos.some(m => !config.saldosInicialesDinero?.[m])) && <p className="pendiente">Proyección incompleta: faltan {sinPrecio.length} costos de reposición y {metodos.filter(m => !config.saldosInicialesDinero?.[m]).length} aperturas de saldo.</p>}
     </div>
     <div className="tarjeta"><h2>Convertir entre Bs y USD</h2>
       <p className="ayuda">Registra lo que salió y lo que entró realmente. La tasa efectiva se calcula con esos dos importes; la comisión sale del método de origen y no se registra como venta.</p>

@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, datosContables } from '../db.js'
+import { db, datosContables, guardarCorteGestion } from '../db.js'
+import { resumenCorte, cambioTrasCorte } from '../lib/cierres-gestion.js'
 import { Campo, Modal, Selector, useConfig } from '../components/ui.jsx'
 import {
   generarAsientos, infoCuenta, mayor, balanceComprobacion, estadoResultados, balanceGeneral,
@@ -17,6 +18,7 @@ const PESTANAS = [
   ['resultados', 'Estado de resultados'],
   ['balance', 'Balance general'],
   ['manuales', 'Asientos manuales'],
+  ['cortes', 'Cortes mensuales'],
 ]
 
 const ENLACE_ORIGEN = { pedido: (o) => '/pedidos/' + o.id, gasto: () => '/gastos', inventario: () => '/inventario', activo: () => '/activos', manual: () => null }
@@ -45,7 +47,7 @@ export default function Contabilidad() {
       <div className="acciones" style={{ marginBottom: 14 }}>
         {PESTANAS.map(([k, l]) => <button key={k} className={tab === k ? '' : 'sec'} onClick={() => setTab(k)}>{l}</button>)}
       </div>
-      {tab !== 'manuales' && (
+      {tab !== 'manuales' && tab !== 'cortes' && (
         <div className="tarjeta">
           <div className="fila">
             {tab !== 'balance' && <Campo label="Desde" tipo="date" valor={desde} onCambio={setDesde} />}
@@ -66,8 +68,27 @@ export default function Contabilidad() {
       {tab === 'resultados' && <Resultados asientos={asientos} config={config} desde={desde} hasta={hasta} />}
       {tab === 'balance' && <Balance asientos={asientos} config={config} hasta={hasta} />}
       {tab === 'manuales' && <Manuales config={config} asientos={asientos} />}
+      {tab === 'cortes' && <Cortes config={config} asientos={asientos} />}
     </>
   )
+}
+
+function Cortes({ config, asientos }) {
+  const [mes, setMes] = useState(hoy().slice(0,7))
+  const [mensaje, setMensaje] = useState('')
+  const actual = resumenCorte(asientos, mes)
+  const guardado = config.cortesGestion?.[mes]
+  return <div className="tarjeta"><h2>Corte mensual de gestión</h2>
+    <p className="ayuda">Guarda una fotografía del libro diario. Si corriges operaciones anteriores, Atelune señala que el mes cambió. Este corte es para revisión interna y no bloquea rectificaciones ni sustituye libros fiscales.</p>
+    <div className="fila"><Campo label="Mes" tipo="month" valor={mes} onCambio={setMes} />
+      <div className="campo auto"><label>&nbsp;</label><button disabled={!!guardado || mes >= hoy().slice(0,7)} onClick={async () => {
+        try { await guardarCorteGestion(actual); setMensaje('Corte guardado.') } catch(e) { setMensaje(e.message) }
+      }}>Guardar corte del mes terminado</button></div></div>
+    <p>{actual.cantidad} asientos · movimientos del debe {usd(actual.debe)}.</p>
+    {guardado && <p><strong>Corte registrado: {fecha(guardado.registradoEn?.slice(0,10))}.</strong>
+      {cambioTrasCorte(guardado,actual) ? <span className="pendiente"> El historial cambió: revisa y documenta las correcciones.</span> : ' Sin diferencias en los asientos del mes.'}</p>}
+    {mensaje && <p role="status">{mensaje}</p>}
+  </div>
 }
 
 const nombre = (c, config) => infoCuenta(c, config).nombre
