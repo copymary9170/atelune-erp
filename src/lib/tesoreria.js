@@ -70,3 +70,15 @@ export function resumenReposicion(productos, movimientos, cotizaciones = {}) {
       brecha:cotizacion || ultimo ? red(cantidad * (actual - costo)) : null }
   })
 }
+
+/** Proyección de caja en USD; conserva compromisos y moneda del efectivo por separado. */
+export function cajaComprometida({ saldos, deudaProveedores, reposicion, reserva = 0, tasa }) {
+  const t = Number(tasa), r = Number(reserva)
+  if (!(t > 0) || !Number.isFinite(t) || !Number.isFinite(r) || r < 0)
+    throw new Error('Indica una tasa Bs/USD positiva y una reserva no negativa.')
+  const totalUsd = saldos.filter(s => s.moneda === 'USD').reduce((a,s) => a + s.saldo, 0)
+  const totalBs = saldos.filter(s => s.moneda === 'Bs').reduce((a,s) => a + s.saldo, 0)
+  const disponible = Math.round((totalUsd + totalBs / t) * 100) / 100
+  const comprometido = Math.round((Number(deudaProveedores) + Number(reposicion) + r) * 100) / 100
+  return { totalUsd, totalBs, disponible, comprometido, libre:Math.round((disponible - comprometido) * 100) / 100 }
+}
