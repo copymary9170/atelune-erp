@@ -9,7 +9,7 @@ import { resumenSaldoPedido } from './lib/cuentas-cobrar.js'
 import { borradorCotizacion, calcularCotizacionRapida } from './lib/cotizaciones.js'
 import { calcularCompra } from './lib/compras.js'
 import { sugerirPrecioDetal } from './lib/precio-detal.js'
-import { prepararVentaInventario } from './lib/venta-inventario.js'
+import { calcularCarritoReventa } from './lib/carrito-reventa.js'
 import { fechaContable, hoy } from './lib/format.js'
 
 // Base de datos local (IndexedDB, dentro del navegador).
@@ -582,38 +582,42 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
 }
 
 /** Venta de mostrador: reutiliza pedidos, cartera, contabilidad y kardex. */
-export async function registrarVentaReventa({ productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '', tasa, tasaDetalle }) {
+export async function registrarVentaReventa({ items, productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '', tasa, tasaDetalle, totalEsperado, costoEsperado }) {
   validarFechaOperacion(fecha)
-  if (!Number.isSafeInteger(Number(cantidad)) || Number(cantidad) <= 0) throw new Error('Indica una cantidad entera mayor que cero.')
   if (!Number.isFinite(Number(tasa)) || !(Number(tasa) > 0))
     throw new Error('Selecciona una tasa válida para mostrar el precio en bolívares.')
   return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.config, async () => {
-    const producto = await db.productos.get(Number(productoId))
-    if (!producto || !(Number(producto.costoPromedio) > 0))
-      throw new Error('El artículo debe tener un costo registrado en Inventario.')
     const config = await getConfig()
-    const venta = prepararVentaInventario(producto, cantidad, unidadVenta, config.margenReventaPct ?? 40)
-    if (!venta) throw new Error('Revisa la cantidad, la unidad y el margen de venta.')
-    if (Number(producto.stock) < venta.unidadesUso) throw new Error('No hay suficientes unidades en inventario.')
+    const articulos = items?.length ? items : [{ productoId, cantidad, unidadVenta }]
+    const productos = await db.productos.toArray()
+    const carrito = calcularCarritoReventa(articulos, productos, config.margenReventaPct ?? 40)
+    if ((totalEsperado != null && carrito.total !== Number(totalEsperado)) ||
+        (costoEsperado != null && carrito.costo !== Number(costoEsperado)))
+      throw new Error('El precio o el costo cambió. Revisa la venta antes de confirmarla.')
     const ultimo = await db.pedidos.orderBy('numero').last()
     const numero = (ultimo?.numero ?? 0) + 1
     const registradoEn = new Date().toISOString()
-    const total = venta.total
-    const costo = redondear(venta.costoTotal)
+    const total = carrito.total
+    const costo = carrito.costo
     const totalBs = equivalenteBs(total, tasa)
-    const precioUnitarioBs = equivalenteBs(venta.precioUnitario, tasa)
-    if (totalBs == null || precioUnitarioBs == null) throw new Error('La conversión a bolívares excede el importe permitido.')
+    if (totalBs == null) throw new Error('La conversión a bolívares excede el importe permitido.')
     const id = await db.pedidos.add({ numero, fecha, fechaEntrega: fecha, estado: 'entregado',
       cotizacionId: null, cliente: cliente.trim(), clienteId: null, origen: 'reventa_directa',
-      items: [{ descripcion: producto.nombre + ' (' + venta.unidad + ')', cantidad: venta.cantidad, lineaId: producto.lineaId || 1,
-        materiales: [] }], precios: [{ precio: total, precioUnitario: venta.precioUnitario, costo }],
+      items: carrito.lineas.map(l => ({ descripcion: l.nombre + ' (' + l.unidad + ')', cantidad: l.cantidad,
+        lineaId: productos.find(p => p.id === l.productoId)?.lineaId || 1, productoId: l.productoId,
+        promocion: l.promocion, materiales: [] })),
+      precios: carrito.lineas.map(l => ({ precio: l.venta, precioUnitario: l.precioListaUnitario,
+        costo: l.costo, promocion: l.promocion })),
       total, subtotal: total, envio: 0, comision: 0, iva: 0, costoTotal: costo,
-      totalBs, precioUnitarioBs, tasa: Number(tasa), tasaDetalle: detalleTasaOperacion(tasa, fecha, tasaDetalle),
+      totalBs, precioUnitarioBs: carrito.lineas.length === 1 ? equivalenteBs(carrito.lineas[0].precioListaUnitario, tasa) : null,
+      tasa: Number(tasa), tasaDetalle: detalleTasaOperacion(tasa, fecha, tasaDetalle),
       ganancia: redondear(total - costo), abonos: [], inventarioDescontado: true,
       historial: [{ fecha: registradoEn, fechaContable: fecha, estado: 'entregado' }] })
-    await registrarMovimiento({ productoId: producto.id, tipo: 'salida', cantidad: venta.unidadesUso,
-      fecha, registradoEn, referencia: codigoPedido(numero), nota: 'Venta directa de reventa', pedidoId: id,
-      origen: 'venta_reventa' })
+    for (const l of carrito.lineas) {
+      await registrarMovimiento({ productoId: l.productoId, tipo: 'salida', cantidad: l.unidadesUso,
+        fecha, registradoEn, referencia: codigoPedido(numero), nota: 'Venta directa de reventa', pedidoId: id,
+        origen: 'venta_reventa' })
+    }
     return { id, numero }
   })
 }
