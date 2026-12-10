@@ -110,6 +110,8 @@ export const CONFIG_INICIAL = {
   ],
   lineas: LINEAS_INICIALES.map((nombre, i) => ({ id: i + 1, nombre, margenPct: null })),
   margenReventaPct: 40,
+  promocionesReventa: [],
+  apartadosReventa: [],
   ultimoRespaldo: null,
 }
 
@@ -501,8 +503,9 @@ export async function cambiarEstadoPedido(id, estado, { devolverInventario = fal
       // Solo devuelve el material recuperado físicamente y confirmado por la usuaria.
       const salidas = await db.movimientos.where('pedidoId').equals(id).filter((m) => m.tipo === 'salida' && !m.devuelto && (m.origen === 'consumo_produccion' || m.origen === 'venta_reventa' || (!m.origen && m.nota === 'Consumo de producción' && m.referencia === ref))).toArray()
       for (const m of salidas) {
-        if (await db.productos.get(m.productoId))
-          await registrarMovimiento({ productoId: m.productoId, tipo: 'entrada', cantidad: m.cantidad, costoUnitario: m.costoUnitario, fecha: dia, registradoEn, referencia: ref, nota: 'Devolución por cancelación', pedidoId: id, origen: 'reversion_consumo' })
+        const restante = Math.max(0, m.cantidad - (m.cantidadDevuelta || 0))
+        if (restante && await db.productos.get(m.productoId))
+          await registrarMovimiento({ productoId: m.productoId, tipo: 'entrada', cantidad: restante, costoUnitario: m.costoUnitario, fecha: dia, registradoEn, referencia: ref, nota: 'Devolución por cancelación', pedidoId: id, origen: 'reversion_consumo' })
         await db.movimientos.update(m.id, { devuelto: true })
       }
       descontado = false
@@ -582,7 +585,7 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
 }
 
 /** Venta de mostrador: reutiliza pedidos, cartera, contabilidad y kardex. */
-export async function registrarVentaReventa({ items, productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '', tasa, tasaDetalle, totalEsperado, costoEsperado }) {
+export async function registrarVentaReventa({ items, productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '', tasa, tasaDetalle, totalEsperado, costoEsperado, apartadoId = null }) {
   validarFechaOperacion(fecha)
   if (!Number.isFinite(Number(tasa)) || !(Number(tasa) > 0))
     throw new Error('Selecciona una tasa válida para mostrar el precio en bolívares.')
@@ -591,6 +594,18 @@ export async function registrarVentaReventa({ items, productoId, cantidad, unida
     const articulos = items?.length ? items : [{ productoId, cantidad, unidadVenta }]
     const productos = await db.productos.toArray()
     const carrito = calcularCarritoReventa(articulos, productos, config.margenReventaPct ?? 40)
+    const apartados = config.apartadosReventa || []
+    const apartado = apartadoId ? apartados.find(a => a.id === apartadoId && a.estado === 'activo') : null
+    if (apartadoId && (!apartado || apartado.cliente !== cliente.trim() ||
+        JSON.stringify(apartado.items) !== JSON.stringify(articulos)))
+      throw new Error('El apartado cambió. Revísalo antes de vender.')
+    for (const l of carrito.lineas) {
+      const reservado = apartados.filter(a => a.estado === 'activo' && a.id !== apartadoId)
+        .flatMap(a => a.items).filter(it => Number(it.productoId) === l.productoId)
+        .reduce((s, it) => s + Number(it.cantidad) * (it.unidadVenta === 'compra' ? Number(productos.find(p => p.id === l.productoId)?.factor) : 1), 0)
+      if (l.unidadesUso + reservado > Number(productos.find(p => p.id === l.productoId)?.stock))
+        throw new Error(`Existencias apartadas: no alcanza «${l.nombre}».`)
+    }
     if ((totalEsperado != null && carrito.total !== Number(totalEsperado)) ||
         (costoEsperado != null && carrito.costo !== Number(costoEsperado)))
       throw new Error('El precio o el costo cambió. Revisa la venta antes de confirmarla.')
@@ -618,6 +633,115 @@ export async function registrarVentaReventa({ items, productoId, cantidad, unida
         fecha, registradoEn, referencia: codigoPedido(numero), nota: 'Venta directa de reventa', pedidoId: id,
         origen: 'venta_reventa' })
     }
+    if (apartado) await db.config.update('general', { apartadosReventa: apartados.map(a => a.id === apartadoId
+      ? { ...a, estado: 'vendido', pedidoId: id, cerradoEn: registradoEn } : a) })
     return { id, numero }
+  })
+}
+
+export async function guardarPromocionReventa({ id, productoId, unidadVenta, cantidad, precio }) {
+  const n = Number(cantidad), c = Number(precio)
+  if (!Number.isSafeInteger(n) || n < 2 || !Number.isSafeInteger(Math.round(c * 100)) || c <= 0 || Math.abs(c * 100 - Math.round(c * 100)) > 1e-7)
+    throw new Error('Indica al menos dos unidades y un precio positivo en centavos.')
+  return db.transaction('rw', db.config, db.productos, async () => {
+    const p = await db.productos.get(Number(productoId))
+    if (!p || !['uso', 'compra'].includes(unidadVenta)) throw new Error('Selecciona un artículo y su unidad.')
+    const config = await getConfig(), anteriores = config.promocionesReventa || []
+    const nueva = { id: id || crypto.randomUUID(), productoId: p.id, unidadVenta, cantidad: n, precio: c }
+    await db.config.update('general', { promocionesReventa: [...anteriores.filter(x => x.id !== nueva.id), nueva] })
+    return nueva
+  })
+}
+
+export async function borrarPromocionReventa(id) {
+  return db.transaction('rw', db.config, async () => {
+    const config = await getConfig()
+    await db.config.update('general', { promocionesReventa: (config.promocionesReventa || []).filter(x => x.id !== id) })
+  })
+}
+
+export async function crearApartadoReventa({ cliente, items, fecha }) {
+  validarFechaOperacion(fecha)
+  if (!String(cliente || '').trim()) throw new Error('Indica a quién apartas los artículos.')
+  return db.transaction('rw', db.config, db.productos, async () => {
+    const config = await getConfig(), productos = await db.productos.toArray()
+    const carrito = calcularCarritoReventa(items, productos, config.margenReventaPct ?? 40)
+    const anteriores = config.apartadosReventa || []
+    for (const l of carrito.lineas) {
+      const reservadas = anteriores.filter(a => a.estado === 'activo').flatMap(a => a.items)
+        .filter(it => Number(it.productoId) === l.productoId)
+        .reduce((s, it) => s + Number(it.cantidad) * (it.unidadVenta === 'compra' ? Number(productos.find(p => p.id === l.productoId)?.factor) : 1), 0)
+      if (reservadas + l.unidadesUso > Number(productos.find(p => p.id === l.productoId)?.stock))
+        throw new Error(`No hay unidades libres para apartar «${l.nombre}».`)
+    }
+    const apartado = { id: crypto.randomUUID(), cliente: cliente.trim(), items: structuredClone(items), fecha,
+      estado: 'activo', creadoEn: new Date().toISOString() }
+    await db.config.update('general', { apartadosReventa: [...anteriores, apartado] })
+    return apartado
+  })
+}
+
+export async function liberarApartadoReventa(id) {
+  return db.transaction('rw', db.config, async () => {
+    const config = await getConfig(), apartados = config.apartadosReventa || []
+    if (!apartados.some(a => a.id === id && a.estado === 'activo')) throw new Error('El apartado ya no está activo.')
+    await db.config.update('general', { apartadosReventa: apartados.map(a => a.id === id
+      ? { ...a, estado: 'liberado', cerradoEn: new Date().toISOString() } : a) })
+  })
+}
+
+/** Devuelve una cantidad de una línea; el reembolso de pagos cobrados se registra en la misma operación. */
+export async function registrarDevolucionReventa({ pedidoId, indice, cantidad, recuperable, fecha, metodo }) {
+  validarFechaOperacion(fecha)
+  return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.cobrosPendientes, db.config, async () => {
+    const p = await db.pedidos.get(Number(pedidoId))
+    if (!p || p.origen !== 'reventa_directa' || p.estado !== 'entregado') throw new Error('Selecciona una venta al detal entregada.')
+    if (await db.cobrosPendientes.get(p.id)) throw new Error('Hay un cobro en revisión. Resuélvelo antes de devolver.')
+    const it = p.items?.[indice], precio = p.precios?.[indice], q = Number(cantidad)
+    if (!it || !precio || !Number.isSafeInteger(q) || q <= 0 || q > Number(it.cantidad))
+      throw new Error('La cantidad a devolver debe ser entera y no superar lo vendido.')
+    const previo = Number(it.cantidad), ultima = q === previo
+    const importe = ultima ? Number(precio.precio) : redondear(Number(precio.precio) * q / previo)
+    const costo = ultima ? Number(precio.costo) : redondear(Number(precio.costo) * q / previo)
+    const nuevoTotal = redondear(Number(p.total) - importe)
+    const cobrado = redondear((p.abonos || []).filter(a => !a.anulado).reduce((s, a) => s + Number(a.monto), 0))
+    const reintegrar = Math.max(0, redondear(cobrado - nuevoTotal))
+    if (reintegrar > 0 && !String(metodo || '').trim()) throw new Error('Indica el método usado para devolver el dinero cobrado.')
+    if (reintegrar > 0 && !(await getConfig()).metodosPago?.some(m => m.nombre === metodo.trim()))
+      throw new Error('Selecciona un método de reembolso configurado.')
+    const reembolsoBs = reintegrar ? equivalenteBs(reintegrar, p.tasa) : 0
+    if (reintegrar && reembolsoBs == null) throw new Error('No se pudo convertir el reembolso a bolívares.')
+    const producto = await db.productos.get(it.productoId)
+    if (!producto) throw new Error('El artículo ya no existe en Inventario.')
+    const factor = it.descripcion?.endsWith(`(${producto.unidadCompra})`) ? Number(producto.factor) || 1 : 1
+    const registradoEn = new Date().toISOString()
+    const salida = (await db.movimientos.where('pedidoId').equals(p.id).toArray())
+      .find(m => m.origen === 'venta_reventa' && m.productoId === producto.id)
+    if (salida && (salida.cantidadDevuelta || 0) + q * factor > salida.cantidad)
+      throw new Error('La cantidad devuelta supera la salida original.')
+    if (recuperable) {
+      await registrarMovimiento({ productoId: producto.id, tipo: 'entrada', cantidad: q * factor,
+      costoUnitario: costo / (q * factor), fecha, registradoEn, referencia: codigoPedido(p.numero),
+      nota: 'Devolución de venta al detal; artículo recuperable', pedidoId: p.id, origen: 'devolucion_reventa' })
+    }
+    if (salida) await db.movimientos.update(salida.id, { cantidadDevuelta: (salida.cantidadDevuelta || 0) + q * factor })
+    const items = structuredClone(p.items), precios = structuredClone(p.precios)
+    items[indice].cantidad -= q
+    precios[indice].precio = redondear(Number(precio.precio) - importe)
+    if (recuperable) precios[indice].costo = redondear(Number(precio.costo) - costo)
+    const abonos = [...(p.abonos || [])]
+    if (reintegrar > 0) abonos.push({ monto: -reintegrar, montoBs: -reembolsoBs,
+      metodo: metodo.trim(), tasa: p.tasa, tasaDetalle: p.tasaDetalle, fecha,
+      reembolsoReventa: true, registradoEn })
+    const devolucionesReventa = [...(p.devolucionesReventa || []), { indice, cantidad: q,
+      productoId: producto.id, importe, costo, recuperable: !!recuperable, reintegrar,
+      metodo: reintegrar ? metodo.trim() : null, fecha, registradoEn }]
+    await db.pedidos.update(p.id, { items, precios, total: nuevoTotal, subtotal: nuevoTotal,
+      totalBs: equivalenteBs(nuevoTotal, p.tasa), costoTotal: recuperable ? redondear(p.costoTotal - costo) : p.costoTotal,
+      ganancia: redondear(nuevoTotal - (recuperable ? p.costoTotal - costo : p.costoTotal)),
+      abonos, devolucionesReventa, ...(!p.devolucionesReventa?.length ? {
+        ventaOriginalReventa: { total:p.total, items:structuredClone(p.items), precios:structuredClone(p.precios) },
+      } : {}), historial: [...(p.historial || []), { fecha:registradoEn, fechaContable:fecha, estado:'devolucion_reventa' }] })
+    return { importe, reintegrar }
   })
 }
