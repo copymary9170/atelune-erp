@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, registrarVentaReventa } from '../db.js'
+import { db, registrarVentaReventa, registrarDevolucionReventa, guardarPromocionReventa, borrarPromocionReventa, crearApartadoReventa, liberarApartadoReventa } from '../db.js'
 import { Campo, Selector, useConfig } from '../components/ui.jsx'
 import { prepararVentaInventario } from '../lib/venta-inventario.js'
 import { calcularCarritoReventa, precioMinimoReventa } from '../lib/carrito-reventa.js'
@@ -12,11 +12,13 @@ import { guardarCobro, mensajeOperacion } from '../nube.js'
 import { hoy, usd, bs, num } from '../lib/format.js'
 import TasaOperacion from '../components/TasaOperacion.jsx'
 import { TIPOS_TASA } from '../lib/tasas-multiples.js'
+import { resumenProductosReventa, textoComprobanteReventa } from '../lib/resumen-reventa.js'
 
 export default function Reventa() {
   const config = useConfig()
   const productos = useLiveQuery(() => db.productos.orderBy('nombre').toArray(), [], [])
   const ventas = useLiveQuery(() => db.pedidos.filter(p => p.origen === 'reventa_directa').toArray(), [], [])
+  const movimientos = useLiveQuery(() => db.movimientos.toArray(), [], [])
   const [margen, setMargen] = useState(null)
   const nuevaLinea = () => ({ productoId: '', unidadVenta: 'uso', cantidad: null,
     promocion: false, cantidadPromo: 3, precioPromo: 1 })
@@ -26,10 +28,15 @@ export default function Reventa() {
   const [ocupado, setOcupado] = useState(false)
   const [ventaPorRevisar, setVentaPorRevisar] = useState(null)
   const [vistaPrevia, setVistaPrevia] = useState(null)
+  const [apartadoId, setApartadoId] = useState(null)
+  const [devolucion, setDevolucion] = useState({ pedidoId:'', indice:'0', cantidad:'', recuperable:true, metodo:'' })
   const enviando = useRef(false)
   const [cobro, setCobro] = useState({ opcion: 'ahora', metodo: '', moneda: '' })
   const margenActual = margen ?? config.margenReventaPct ?? 40
   const margenGuardado = config.margenReventaPct ?? 40
+  const promociones = config.promocionesReventa || []
+  const apartados = config.apartadosReventa || []
+  const resumen = resumenProductosReventa(productos, ventas, movimientos, apartados)
   const cambioPendiente = Number(margenActual) !== Number(margenGuardado)
   const propuesta = p => prepararVentaInventario(p, 1, 'uso', margenGuardado)
   let carrito = null, errorCarrito = ''
@@ -45,7 +52,7 @@ export default function Reventa() {
     } catch (error) { errorCobro = error.message }
   }
   // Cualquier cambio en artículos, precios, tasa o forma de cobro invalida la revisión.
-  const firma = JSON.stringify({ items, venta, cobro, margenGuardado, carrito, monedaPago })
+  const firma = JSON.stringify({ items, venta, cobro, margenGuardado, carrito, monedaPago, apartadoId, apartados })
   const vistaVigente = vistaPrevia === firma
   const ventaValida = !!carrito && Number(venta.tasa) > 0 && (cobro.opcion !== 'ahora' || !!cobroValido)
 
@@ -65,7 +72,7 @@ export default function Reventa() {
     setOcupado(true)
     let creada = null
     try {
-      creada = await registrarVentaReventa({ ...venta, items, totalEsperado: carrito.total, costoEsperado: carrito.costo })
+      creada = await registrarVentaReventa({ ...venta, items, apartadoId, totalEsperado: carrito.total, costoEsperado: carrito.costo })
       let estadoCobro = null
       if (cobro.opcion === 'ahora') {
         estadoCobro = await guardarCobro(creada.id, {
@@ -76,6 +83,7 @@ export default function Reventa() {
       }
       setItems([nuevaLinea()])
       setVistaPrevia(null)
+      setApartadoId(null)
       setVenta({ cliente: '', fecha: hoy(), tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
       setCobro({ opcion: 'ahora', metodo: '', moneda: '' })
       setMensaje(<>Venta registrada como <Link to={'/pedidos/' + creada.id}>pedido #{creada.numero}</Link>.{' '}
@@ -86,6 +94,36 @@ export default function Reventa() {
         ? <>Venta registrada como <Link to={'/pedidos/' + creada.id}>pedido #{creada.numero}</Link>, pero el cobro no se confirmó: {error.message}. Revisa el pedido antes de volver a vender.</>
         : error.message)
     } finally { enviando.current = false; setOcupado(false) }
+  }
+
+  async function ejecutar(accion, exito) {
+    try { await accion(); setMensaje(exito) }
+    catch (error) { setMensaje(error.message) }
+  }
+
+  async function apartar() {
+    if (apartadoId || !carrito) return
+    await ejecutar(async () => {
+      const a = await crearApartadoReventa({ cliente: venta.cliente, items, fecha: venta.fecha })
+      setApartadoId(a.id)
+    }, 'Artículos apartados. Se descontarán del inventario cuando confirmes la venta.')
+  }
+
+  async function copiarComprobante(v) {
+    try { await navigator.clipboard.writeText(textoComprobanteReventa(v, config.nombreNegocio)); setMensaje('Comprobante copiado. Puedes pegarlo en WhatsApp.') }
+    catch { setMensaje('No se pudo copiar el comprobante. Abre la página con HTTPS y vuelve a intentar.') }
+  }
+
+  async function devolver() {
+    if (!devolucion.pedidoId || enviando.current) return
+    if (!confirm('¿Confirmas la devolución y, si corresponde, la entrega del reembolso indicado?')) return
+    enviando.current = true
+    setOcupado(true)
+    try { await ejecutar(async () => {
+      await registrarDevolucionReventa({ ...devolucion, indice:Number(devolucion.indice), fecha:hoy() })
+      setDevolucion({ pedidoId:'', indice:'0', cantidad:'', recuperable:true, metodo:'' })
+    }, 'Devolución registrada. Revisa el pedido para verificar el saldo y el reembolso.') }
+    finally { enviando.current = false; setOcupado(false) }
   }
 
   return <>
@@ -107,6 +145,20 @@ export default function Reventa() {
         <td className="num">{s ? usd(s.gananciaUnitario) : '—'}</td></tr> })}
         {!productos.length && <tr><td colSpan={6}>Todavía no hay artículos. Registra la compra en Inventario.</td></tr>}</tbody></table></div>
       <p className="ayuda">El mínimo cubre el costo promedio registrado en Inventario, incluido el delivery distribuido en la compra. Se redondea hacia arriba al centavo; vender al mínimo deja ganancia cercana a cero.</p>
+    </div>
+    <div className="tarjeta"><h2>Promociones guardadas</h2>
+      {promociones.map(p => <div className="fila" key={p.id}><p>{productos.find(x => x.id === p.productoId)?.nombre || 'Artículo eliminado'} · {p.cantidad} por {usd(p.precio)} ({p.unidadVenta === 'compra' ? 'paquete' : 'unidad'})</p>
+        <button className="peligro mini" onClick={() => ejecutar(() => borrarPromocionReventa(p.id), 'Promoción eliminada.')}>Eliminar</button></div>)}
+      {!promociones.length && <p>No hay promociones guardadas.</p>}
+    </div>
+    <div className="tarjeta"><h2>Apartados activos</h2>
+      <p className="ayuda">Las unidades apartadas siguen en Inventario y se descuentan al confirmar la venta.</p>
+      {apartados.filter(a => a.estado === 'activo').map(a => <div className="fila" key={a.id}>
+        <p>{a.cliente} · {a.fecha} · {a.items.map(it => `${it.cantidad} × ${productos.find(p => p.id === Number(it.productoId))?.nombre || 'Artículo'}`).join(', ')}</p>
+        <button className="sec mini" onClick={() => { setItems(a.items); setVenta(x => ({ ...x, cliente:a.cliente })); setApartadoId(a.id); setVistaPrevia(null) }}>Cargar para vender</button>
+        <button className="peligro mini" onClick={() => ejecutar(async () => { await liberarApartadoReventa(a.id); if (apartadoId === a.id) setApartadoId(null) }, 'Apartado liberado.')}>Liberar</button>
+      </div>)}
+      {!apartados.some(a => a.estado === 'activo') && <p>No hay apartados activos.</p>}
     </div>
     <div className="tarjeta"><h2>Registrar venta</h2>
       {items.map((item, i) => {
@@ -130,8 +182,15 @@ export default function Reventa() {
             <label className="campo"><span>Promoción por cantidad</span><input type="checkbox" checked={!!item.promocion}
               onChange={e => cambiarItem(i, { promocion:e.target.checked })} /></label>
             {item.promocion && <>
+              <Selector label="Promoción guardada" valor="" vacio="Elegir promoción" onCambio={id => {
+                const promo = promociones.find(x => x.id === id)
+                if (promo) cambiarItem(i, { cantidadPromo:promo.cantidad, precioPromo:promo.precio })
+              }} opciones={promociones.filter(x => x.productoId === Number(item.productoId) && x.unidadVenta === item.unidadVenta)
+                .map(x => ({ value:x.id, label:`${x.cantidad} por ${usd(x.precio)}` }))} />
               <Campo label="Unidades por promoción" tipo="number" valor={item.cantidadPromo} onCambio={v => cambiarItem(i, { cantidadPromo:v })} />
               <Campo label="Precio del grupo (USD)" tipo="number" valor={item.precioPromo} onCambio={v => cambiarItem(i, { precioPromo:v })} />
+              <button className="sec mini" disabled={!p} onClick={() => ejecutar(() => guardarPromocionReventa({ productoId:p.id, unidadVenta:item.unidadVenta,
+                cantidad:item.cantidadPromo, precio:item.precioPromo }), 'Promoción guardada para futuras ventas.')}>Guardar promoción</button>
             </>}
           </div>
           {normal && <p className="ayuda">Precio normal: {usd(normal.precioUnitario)} por {normal.unidad}
@@ -143,6 +202,8 @@ export default function Reventa() {
         </div>
       })}
       <button className="sec mini" onClick={() => setItems(actual => [...actual, nuevaLinea()])}>+ Otro artículo</button>
+      <button className="sec mini" disabled={!carrito || !venta.cliente.trim() || !!apartadoId} onClick={apartar}>Apartar para este cliente</button>
+      {apartadoId && <p className="ayuda">Apartado cargado. Confirma la venta para descontar el inventario; si editas los artículos, libera el apartado primero.</p>}
       {errorCarrito && <p className="pendiente" role="alert">{errorCarrito}</p>}
       <div className="fila">
       <Campo label="Cliente (opcional)" valor={venta.cliente} onCambio={v => setVenta(x => ({...x,cliente:v}))} />
@@ -192,6 +253,7 @@ export default function Reventa() {
       {ventaPorRevisar && <button className="sec" onClick={() => {
         setVentaPorRevisar(null)
         setVistaPrevia(null)
+        setApartadoId(null)
         setItems([nuevaLinea()])
         setVenta({ cliente: '', fecha: hoy(), tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
         setCobro({ opcion: 'ahora', metodo: '', moneda: '' })
@@ -202,8 +264,51 @@ export default function Reventa() {
     <div className="tarjeta"><h2>Ventas al detal registradas</h2><div className="tabla-scroll"><table>
       <thead><tr><th>Fecha</th><th>Artículos</th><th>Cliente</th><th className="num">Venta USD / Bs</th><th className="num">Ganancia estimada</th><th></th></tr></thead>
       <tbody>{[...ventas].reverse().map(v => <tr key={v.id}><td>{v.fecha}</td><td>{(v.items || []).map(it => it.descripcion).join(', ')}</td><td>{v.cliente || '—'}</td>
-        <td className="num">{usd(v.total)}{v.totalBs != null && <> / {bs(v.totalBs)}</>}</td><td className="num">{usd(v.ganancia)}</td><td><Link to={'/pedidos/' + v.id}>Ver y cobrar</Link></td></tr>)}
+        <td className="num">{usd(v.total)}{v.totalBs != null && <> / {bs(v.totalBs)}</>}</td><td className="num">{usd(v.ganancia)}</td><td><Link to={'/pedidos/' + v.id}>Ver y cobrar</Link>{' · '}
+          <button className="sec mini" onClick={() => copiarComprobante(v)}>Copiar comprobante</button></td></tr>)}
         {!ventas.length && <tr><td colSpan={6}>Todavía no hay ventas al detal.</td></tr>}</tbody></table></div>
+    </div>
+    <div className="tarjeta"><h2>Devoluciones</h2>
+      <p className="ayuda">Selecciona una venta y la cantidad que regresó. Solo los artículos recuperables vuelven al inventario. Si ya cobraste más que el nuevo total, registra aquí el método por el que entregas el reembolso.</p>
+      <div className="fila"><Selector label="Venta" valor={devolucion.pedidoId} vacio="Elegir venta" onCambio={v => setDevolucion(x => ({ ...x, pedidoId:v, indice:'0' }))}
+        opciones={ventas.filter(v => v.estado === 'entregado' && v.items?.some(it => it.cantidad > 0)).map(v => ({ value:v.id, label:`#${v.numero} · ${v.cliente || 'Sin cliente'} · ${v.fecha}` }))} />
+        {(() => { const v = ventas.find(x => x.id === Number(devolucion.pedidoId)); return v && <>
+          <Selector label="Artículo" valor={devolucion.indice} onCambio={indice => setDevolucion(x => ({ ...x, indice }))}
+            opciones={v.items.map((it, i) => ({ value:String(i), label:`${it.descripcion} · ${it.cantidad} disponibles para devolver` })).filter((_, i) => v.items[i].cantidad > 0)} />
+          <Campo label="Cantidad devuelta" tipo="number" valor={devolucion.cantidad} onCambio={cantidad => setDevolucion(x => ({ ...x, cantidad }))} />
+        </> })()}</div>
+      <div className="fila"><label className="campo"><span>Artículo recuperable</span><input type="checkbox" checked={devolucion.recuperable}
+        onChange={e => setDevolucion(x => ({ ...x, recuperable:e.target.checked }))} /></label>
+        <Selector label="Método del reembolso (si hubo cobro)" valor={devolucion.metodo} vacio="Sin dinero por devolver"
+          onCambio={metodo => setDevolucion(x => ({ ...x, metodo }))} opciones={(config.metodosPago || []).map(m => ({ value:m.nombre, label:m.nombre }))} />
+        <button className="peligro" disabled={ocupado || !devolucion.pedidoId || !devolucion.cantidad} onClick={devolver}>Registrar devolución</button></div>
+      {(() => { const v = ventas.find(x => x.id === Number(devolucion.pedidoId)), i = Number(devolucion.indice), q = Number(devolucion.cantidad)
+        const it = v?.items?.[i], precio = v?.precios?.[i]
+        if (!it || !precio || !Number.isSafeInteger(q) || q <= 0 || q > it.cantidad) return null
+        const importe = q === it.cantidad ? precio.precio : Math.round(precio.precio * q / it.cantidad * 100) / 100
+        const cobrado = (v.abonos || []).filter(a => !a.anulado).reduce((s, a) => s + Number(a.monto), 0)
+        const reintegrar = Math.max(0, Math.round((cobrado - (v.total - importe)) * 100) / 100)
+        return <p>Se reducirá la venta en <strong>{usd(importe)}</strong>. Nuevo total: {usd(v.total - importe)}.
+          {' '}Reembolso a entregar: <strong>{usd(reintegrar)}</strong>{reintegrar > 0 && <> / {bs(equivalenteBs(reintegrar, v.tasa))} a la tasa original de {num(v.tasa, 4)} Bs/USD</>}
+          {reintegrar > 0 && !devolucion.metodo && <strong className="pendiente"> · Selecciona el método</strong>}.
+          {devolucion.recuperable ? ' Las unidades volverán al inventario.' : ' Las unidades dañadas no volverán al inventario y su costo seguirá como pérdida.'}</p>
+      })()}
+    </div>
+    <div className="tarjeta"><h2>Historial y reposición por artículo</h2>
+      <p className="ayuda">El costo estimado para reponer usa la última compra registrada con delivery. Confirma el precio con tu distribuidor antes de comprar.</p>
+      <div className="tabla-scroll"><table><thead><tr><th>Artículo</th><th className="num">Vendidas</th><th className="num">Ingresos</th><th className="num">Ganancia</th>
+        <th className="num">Disponibles</th><th className="num">Mínimo</th><th className="num">Reposición estimada</th></tr></thead><tbody>
+        {resumen.map(r => <tr key={r.producto.id}><td>{r.producto.nombre}{r.alerta && <strong className="pendiente"> · Reponer</strong>}</td>
+          <td className="num">{num(r.unidades)} {r.producto.unidadUso}</td><td className="num">{usd(r.ingresos)}</td><td className="num">{usd(r.ganancia)}</td>
+          <td className="num">{num(r.disponible)}{r.reservado > 0 && ` (${num(r.reservado)} apartadas)`}</td><td className="num">{r.producto.stockMinimo ?? 'Sin configurar'}</td>
+          <td className="num">{r.reposicionCantidad == null ? 'Configura mínimo en Inventario' : r.costoReposicion == null ? 'Sin compra reciente' :
+            `${num(r.reposicionCantidad)} × ${usd(r.costoReposicion)} = ${usd(r.reposicionCantidad * r.costoReposicion)}`}</td></tr>)}
+        {!resumen.length && <tr><td colSpan={7}>No hay artículos todavía.</td></tr>}
+      </tbody></table></div>
+      {resumen.filter(r => r.ventas).map(r => <details key={r.producto.id}><summary>{r.producto.nombre}: ver precios de {r.ventas} renglones vendidos</summary>
+        <ul>{ventas.filter(v => v.estado !== 'cancelado').flatMap(v => (v.items || []).map((it, i) => it.productoId === r.producto.id
+          ? <li key={`${v.id}-${i}`}>{v.fecha} · Pedido #{v.numero} · {num(it.cantidad)} {it.descripcion} · {usd(v.precios?.[i]?.precio)} · Ganancia {usd(Number(v.precios?.[i]?.precio || 0) - Number(v.precios?.[i]?.costo || 0))}</li> : null).filter(Boolean))}</ul>
+      </details>)}
     </div>
     {mensaje && <p role="status" className="tarjeta">{mensaje}</p>}
   </>
