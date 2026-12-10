@@ -507,3 +507,12 @@ button.sec:hover:not(:disabled),.boton.sec:hover{background:#f3f7fb;border-color
 .cxc-panel .cxc-tabla table{min-width:730px}
 .cxc-panel .cxc-tabla .vacio{padding:38px 16px}
 @media(max-width:680px){.cxc-panel .cxc-filtros{padding:18px}}
+.etiquetas-imprimir{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.etiqueta-inventario{border:1px solid #888;padding:12px;display:flex;flex-direction:column;gap:5px;break-inside:avoid}
+.etiqueta-inventario span{font-family:monospace;font-size:1.15rem;letter-spacing:.08em}
+@media print{
+  body:has(.etiquetas-imprimir) *{visibility:hidden!important}
+  body:has(.etiquetas-imprimir) .etiquetas-imprimir,body:has(.etiquetas-imprimir) .etiquetas-imprimir *{visibility:visible!important}
+  body:has(.etiquetas-imprimir) .etiquetas-imprimir{position:absolute;left:0;top:0;width:100%;display:grid;grid-template-columns:repeat(3,1fr);gap:5mm}
+  body:has(.etiquetas-imprimir) .etiqueta-inventario{color:#000;border:1px solid #555;min-height:25mm}
+}
