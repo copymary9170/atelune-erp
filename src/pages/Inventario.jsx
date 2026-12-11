@@ -1,3 +1,4 @@
+import EditorRecortes from '../components/EditorRecortes.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, registrarMovimiento, registrarCompra, registrarTrasladoInventario, registrarConteoInventario,
@@ -24,6 +25,7 @@ export const bajoStock = (p) => p.stockMinimo != null && n(p.stock) <= n(p.stock
 export default function Inventario() {
   const productos = useLiveQuery(() => db.productos.orderBy('nombre').toArray(), [], [])
   const config = useConfig()
+  const [recortes, setRecortes] = useState(false)
   const [buscar, setBuscar] = useState('')
   const [scan, setScan] = useState('')
   const [tipo, setTipo] = useState('')
@@ -58,6 +60,7 @@ export default function Inventario() {
           <p>Costo calculado por promedio ponderado. Valor total: <strong>{usd(valorTotal)}</strong></p>
         </div>
         <div className="acciones">
+          <button className="sec" onClick={() => setRecortes(true)}>Transformación y recuperación</button>
           <button className="sec" onClick={() => setComprando(true)} disabled={!productos.length}>Registrar compra</button>
           <button className="sec" onClick={() => setContando(true)} disabled={!productos.length}>Conteo físico</button>
           <button onClick={() => setEditando({ tipo: 'materia_prima', unidadCompra: 'unidad', unidadUso: 'unidad', factor: 1 })}>+ Nuevo producto</button>
@@ -132,6 +135,7 @@ export default function Inventario() {
         {[...config.conteosInventario].reverse().map(c => <p key={c.id}>{fecha(c.fecha)} · {c.motivo} · {c.lineas.length} artículos · {c.lineas.filter(l => l.contado !== l.esperado).length} diferencias</p>)}</details>}
       {costos && <HistorialCostos productos={productos} movimientos={movimientos} />}
 
+      {recortes && <EditorRecortes productos={productos} onCerrar={() => setRecortes(false)} />}
       {editando && <ProductoForm inicial={editando} lineas={lineas} onCerrar={() => setEditando(null)} />}
       {moviendo && <MovimientoForm {...moviendo} onCerrar={() => setMoviendo(null)} />}
       {comprando && <CompraForm productos={productos} config={config} onCerrar={() => setComprando(false)} />}
