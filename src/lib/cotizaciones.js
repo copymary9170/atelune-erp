@@ -7,6 +7,7 @@ export const itemVacio = () => ({
   minutosDiseno: null, minutosProduccion: null, mermaPct: null, extras: [],
   margenPct: null, descuentoPct: null, escalasCantidad: [],
   ivaTipo:'pendiente', ivaPct:null,
+  tarifaUnidad:null, unidadTarifa:'unidad',
 })
 
 export function itemDesdePlantilla(plantilla, cantidad = 1) {
@@ -49,7 +50,8 @@ export function calcularCotizacionRapida(plantilla, cantidad, datos) {
   if (!item.descripcion.trim()) avisos.push('Ponle un nombre al servicio en Plantillas de trabajo.')
   const linea = (config.lineas || []).find(l => l.id === Number(item.lineaId))
   const margen = item.margenPct === '' ? linea?.margenPct : item.margenPct ?? linea?.margenPct
-  if (margen == null || margen === '' || !Number.isFinite(Number(margen)) || margen < 0 || margen >= 100)
+  if ((item.tarifaUnidad == null || item.tarifaUnidad === '') &&
+      (margen == null || margen === '' || !Number.isFinite(Number(margen)) || margen < 0 || margen >= 100))
     avisos.push('Configura un margen válido para este servicio.')
   const positivo = valor => Number.isFinite(Number(valor)) && Number(valor) > 0
   if (materiales.some(m => !productos.some(p => p.id === Number(m.productoId) && positivo(p.costoPromedio)) || !positivo(m.cantidad)))

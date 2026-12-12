@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.js'
 import { Modal, useConfig } from '../components/ui.jsx'
 import ItemEditor, { itemVacio } from '../components/ItemEditor.jsx'
-import { costoItem, precioDesdeMargen, fijosPorPedido, n, responsable } from '../lib/calc.js'
+import { costoItem, precioDesdeMargen, fijosPorPedido, n, responsable, tarifaInvalida } from '../lib/calc.js'
 import { usd } from '../lib/format.js'
 
 export function useDatosCalculo() {
@@ -30,7 +30,7 @@ export default function Plantillas() {
       </div>
       <div className="tarjeta tabla-scroll">
         <table>
-          <thead><tr><th>Plantilla</th><th>Línea</th><th className="num">Costo por unidad*</th><th className="num">Precio sugerido*</th></tr></thead>
+          <thead><tr><th>Servicio</th><th>Línea</th><th className="num">Costo por unidad*</th><th className="num">Tarifa o precio sugerido*</th></tr></thead>
           <tbody>
             {plantillas.map((p) => {
               const c = costoItem({ ...p, cantidad: 1 }, datos).total
@@ -40,7 +40,8 @@ export default function Plantillas() {
                   <td><strong>{p.descripcion}</strong></td>
                   <td>{lineas.find((l) => l.id === Number(p.lineaId))?.nombre ?? '—'}</td>
                   <td className="num">{usd(c)}</td>
-                  <td className="num">{margen != null ? usd(precioDesdeMargen(c, margen)) : <span className="pendiente">falta margen</span>}</td>
+                  <td className="num">{p.tarifaUnidad != null && p.tarifaUnidad !== '' ? <>{usd(p.tarifaUnidad)} / {p.unidadTarifa || 'unidad'}</>
+                    : margen != null ? usd(precioDesdeMargen(c, margen)) : <span className="pendiente">falta margen</span>}</td>
                 </tr>
               )
             })}
@@ -61,6 +62,7 @@ function PlantillaForm({ inicial, datos, onCerrar }) {
 
   async function guardar() {
     if (!p.descripcion?.trim()) return alert('Escribe el nombre de la plantilla.')
+    if (tarifaInvalida(p)) return alert('La tarifa debe ser positiva y tener hasta dos decimales.')
     const { cantidad, margenPct, descuentoPct, ...resto } = p
     await db.plantillas.put({ ...resto, nombre: p.descripcion.trim() })
     onCerrar()

@@ -1,5 +1,5 @@
 import Dexie from 'dexie'
-import { aplicarMovimiento, calcularCotizacion, consumoPedido, faltantesDeCosto, personas, redondear, saldoPedido } from './lib/calc.js'
+import { aplicarMovimiento, calcularCotizacion, consumoPedido, faltantesDeCosto, personas, redondear, saldoPedido, tarifaInvalida } from './lib/calc.js'
 import { prepararDuplicadoCotizacion } from './lib/escalas-cotizaciones.js'
 import { calcularArqueo, resumenMovimientosCaja } from './lib/caja.js'
 import { seleccionarTasa } from './lib/tasas-multiples.js'
@@ -779,6 +779,7 @@ export async function crearPedidoDesdeCotizacion(cotId) {
   return db.transaction('rw', db.cotizaciones, db.pedidos, db.productos, db.activos, db.config, async () => {
     const cot = await db.cotizaciones.get(cotId)
     if (!cot) throw new Error('Cotización no encontrada')
+    if (cot.items?.some(tarifaInvalida)) throw new Error('Corrige la tarifa por unidad antes de crear el pedido.')
     const existente = await db.pedidos.where('cotizacionId').equals(cotId).first()
     if (existente) return existente.id
     const config = await getConfig()

@@ -38,10 +38,12 @@ export default function VentaRapida() {
     <div className="tarjeta"><div className="fila">
       <Selector label="Servicio" valor={plantillaId} vacio="Elige una plantilla" onCambio={v => { setPlantillaId(v); setError('') }}
         opciones={(plantillas || []).map(p => ({ value:String(p.id), label:p.descripcion || p.nombre }))} />
-      <Campo label="Cantidad" tipo="number" valor={cantidad} onCambio={setCantidad} />
+      <Campo label={`Cantidad (${plantilla?.unidadTarifa || 'unidades'})`} tipo="number" valor={cantidad} onCambio={setCantidad} />
       <Campo label="Cliente (opcional)" valor={cliente} onCambio={setCliente} />
     </div>
-      {calculo?.cotizacion && <p>Precio sugerido: <strong>{usd(calculo.cotizacion.calculo.total)}</strong> · Costo estimado: {usd(calculo.cotizacion.calculo.costoTotal)}</p>}
+      {calculo?.cotizacion && <p>{plantilla?.tarifaUnidad ? 'Tarifa del catálogo' : 'Precio calculado'}: <strong>{usd(calculo.cotizacion.calculo.total)}</strong>
+        {' · '}Costo estimado: {usd(calculo.cotizacion.calculo.costoTotal)}
+        {calculo.cotizacion.calculo.total < calculo.cotizacion.calculo.costoTotal && <strong className="pendiente"> · Precio por debajo del costo</strong>}</p>}
       {calculo?.cotizacion?.items?.[0]?.materiales?.length > 0 && <p className="ayuda">Se descontarán los materiales de esta venta al registrarla.</p>}
       {!!calculo?.avisos?.length && <p role="alert" className="pendiente">{calculo.avisos.join(' ')}</p>}
       {error && <p role="alert" className="pendiente">{error}</p>}

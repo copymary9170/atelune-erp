@@ -9,7 +9,7 @@ import ComparadorCantidades from '../components/ComparadorCantidades.jsx'
 import TasaOperacion from '../components/TasaOperacion.jsx'
 import { useDatosCalculo } from './Plantillas.jsx'
 import { ESTADOS, codigo } from './Cotizaciones.jsx'
-import { calcularCotizacion, avisosCotizacion, faltantesDeCosto } from '../lib/calc.js'
+import { calcularCotizacion, avisosCotizacion, faltantesDeCosto, tarifaInvalida } from '../lib/calc.js'
 import { usd, bs, pct, num } from '../lib/format.js'
 import { TIPOS_TASA } from '../lib/tasas-multiples.js'
 import { itemDesdePlantilla, itemVacio, resumenCalculo } from '../lib/cotizaciones.js'
@@ -52,6 +52,7 @@ export default function CotizacionEditor() {
   }
 
   async function guardar(siguiente) {
+    if (c.items.some(tarifaInvalida)) { setAviso('Corrige la tarifa por unidad antes de guardar.'); return }
     if (r.ivaError) { setAviso(r.ivaError); return }
     if (escalasConError) { setAviso('Corrige los escalones por cantidad antes de guardar.'); return }
     await db.cotizaciones.put({ ...c, calculo: resumenCalculo(r) })
@@ -73,6 +74,7 @@ export default function CotizacionEditor() {
 
   async function convertirEnPedido() {
     if (!c.items.length) return
+    if (c.items.some(tarifaInvalida)) { setAviso('Corrige la tarifa por unidad antes de crear el pedido.'); return }
     if (r.ivaError) { setAviso(r.ivaError); return }
     if (/(?:\b(?:bs\.?|ves|bol[ií]var(?:es)?)\b|pago\s*m[oó]vil)/i.test(datos.config.metodosPago?.[c.metodoPagoIdx]?.nombre || '') && !(Number(c.tasa) > 0)) {
       setAviso('Selecciona una tasa completa antes de convertir un pedido que se cobrará en bolívares.')
