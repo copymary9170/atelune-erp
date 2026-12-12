@@ -71,15 +71,16 @@ export default function Caja() {
       {!metodos.length && <div className="tarjeta"><p className="pendiente">No hay métodos de efectivo identificables. Configura «Efectivo $» o «Efectivo Bs» en Configuración → Métodos de pago.</p></div>}
       <div className="tarjeta">
         <h2>Preparar cierre de efectivo</h2>
-        <div className="fila">
+        <div className="fila caja-campos">
           <Campo label="Fecha" tipo="date" valor={dia} onCambio={v => { setDia(v); setError('') }} />
           <Selector label="Caja / método" valor={metodo || ''} onCambio={v => { setElegido(v); setError('') }}
             opciones={metodos.map(x => ({ value: x, label: x }))} />
           <Campo label={'Saldo inicial (' + (resumen?.moneda || '$ / Bs') + ')'} tipo="number" valor={inicial}
-            onCambio={setInicial} ayuda="Efectivo físico disponible al empezar el día." />
+            onCambio={setInicial} />
           <Campo label={'Efectivo contado (' + (resumen?.moneda || '$ / Bs') + ')'} tipo="number" valor={contado}
-            onCambio={setContado} ayuda="Escribe la suma física de billetes y monedas." />
+            onCambio={setContado} />
         </div>
+        <p className="ayuda">Saldo inicial: efectivo al abrir. Efectivo contado: suma física de billetes y monedas al cerrar.</p>
         {previo && <p className="ayuda">Último cierre de {metodo}: {formatoFecha(previo.fecha)} · contado {dinero(previo.contado, previo.moneda)}. Se incluyen los movimientos desde ese cierre hasta la fecha seleccionada. <button type="button" className="sec mini" onClick={() => setInicial(previo.contado)}>Usar como apertura</button> {inicial != null && !aperturaOrigen && <span className="pendiente">La apertura difiere del último cierre; explica la diferencia en la nota.</span>}</p>}
         <p className="ayuda">No se mezclan dólares y bolívares. Los registros guardados originalmente en USD y pagados en efectivo Bs requieren la tasa indicada en cada operación.</p>
         {cargando && <p className="muted">Cargando los documentos...</p>}
@@ -117,9 +118,10 @@ export default function Caja() {
           </button>
         </>}
       </div>
-      <div className="tarjeta tabla-scroll">
+      <div className="tarjeta caja-tabla">
         <h2>Otros medios de pago del día</h2>
         <p className="ayuda">Resumen de los cobros y salidas ya registrados. Para cotejarlos con el banco usa <Link to="/tesoreria">Tesorería y conciliación</Link>; este arqueo físico solo cierra efectivo.</p>
+        <div className="tabla-scroll">
         <table><thead><tr><th>Método</th><th className="num">Entradas</th><th className="num">Salidas</th><th>Pendientes</th></tr></thead><tbody>
           {(config.metodosPago || []).map(m => m.nombre).filter(m => monedaMetodoPago(m) && !metodos.includes(m)).map(m => {
             const libro = pedidos && gastos && movimientos ? libroTesoreria({ pedidos, gastos, movimientos, conversiones:config.conversionesDinero || [] }, m, dia) : null
@@ -129,10 +131,11 @@ export default function Caja() {
               <td className="num">{dinero(-eventos.filter(e => e.delta < 0).reduce((s,e) => s + e.delta,0), moneda)}</td>
               <td>{libro?.pendientes.filter(e => e.fecha === dia).length || '—'}</td></tr>
           })}
-        </tbody></table>
+        </tbody></table></div>
       </div>
-      <div className="tarjeta tabla-scroll">
+      <div className="tarjeta caja-tabla">
         <h2>Historial de arqueos</h2>
+        <div className="tabla-scroll">
         <table>
           <thead><tr><th>Fecha</th><th>Cuenta</th><th>Responsable</th><th className="num">Inicial</th><th className="num">Esperado</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Nota</th></tr></thead>
           <tbody>
@@ -145,7 +148,7 @@ export default function Caja() {
             </tr>)}
             {!cierres?.length && <tr><td colSpan={8} className="vacio">Todavía no hay cierres registrados.</td></tr>}
           </tbody>
-        </table>
+        </table></div>
       </div>
     </>
   )
