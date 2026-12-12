@@ -426,6 +426,12 @@ button:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
+.tasa-cabecera { display: inline-block; margin-top: 10px; padding: 7px 11px; border-radius: var(--r-s); background: rgba(255,255,255,.18); color: #fff; font-weight: 700; }
+.tasa-cabecera.falta { background: var(--alerta-fondo); color: #9a2412; }
+.acciones-hoy { margin-top: 12px; }
+.accion-hoy { border: 1px solid var(--linea); border-radius: var(--r-m); padding: 15px; }
+.accion-hoy p { margin: 8px 0 12px; }
+
 @media (max-width: 600px) {
   .reventa-articulos table, .reventa-articulos tbody, .reventa-articulos tr, .reventa-articulos td { display: block; width: 100%; }
   .reventa-articulos thead { display: none; }
