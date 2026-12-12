@@ -164,9 +164,16 @@ export function PedidoDetalle() {
           <Campo label="Número" valor={(documento ?? p.documentoExterno)?.numero || ''} onCambio={numero => setDocumento(x => ({ ...(x ?? p.documentoExterno), numero }))} />
           <Campo label="Fecha del documento" tipo="date" valor={(documento ?? p.documentoExterno)?.fecha || ''} onCambio={fecha => setDocumento(x => ({ ...(x ?? p.documentoExterno), fecha }))} />
           <Campo label="RIF del receptor, si consta" valor={(documento ?? p.documentoExterno)?.rif || ''} onCambio={rif => setDocumento(x => ({ ...(x ?? p.documentoExterno), rif }))} />
+          <Campo label="Número de control, si consta" valor={(documento ?? p.documentoExterno)?.numeroControl || ''} onCambio={numeroControl => setDocumento(x => ({ ...(x ?? p.documentoExterno), numeroControl }))} />
+          <Selector label="Moneda del documento" valor={(documento ?? p.documentoExterno)?.moneda || ''} vacio="Sin registrar" onCambio={moneda => setDocumento(x => ({ ...(x ?? p.documentoExterno), moneda }))}
+            opciones={[{value:'Bs',label:'Bolívares'},{value:'USD',label:'USD'},{value:'EUR',label:'EUR'}]} />
+          <Campo label="Importe que consta en el documento" tipo="number" valor={(documento ?? p.documentoExterno)?.importe ?? ''} onCambio={importe => setDocumento(x => ({ ...(x ?? p.documentoExterno), importe }))} />
+          <Campo label="Tasa que consta en el documento (Bs por divisa)" tipo="number" valor={(documento ?? p.documentoExterno)?.tasa ?? ''} onCambio={tasa => setDocumento(x => ({ ...(x ?? p.documentoExterno), tasa }))} />
         </div>
         <button className="sec" disabled={!documento} onClick={async () => {
           if (documento?.tipo && (!documento.numero?.trim() || !documento.fecha)) return setMensajePago('Escribe número y fecha del documento.')
+          if (documento?.importe !== '' && documento?.importe != null && (!Number.isFinite(Number(documento.importe)) || Number(documento.importe) < 0)) return setMensajePago('Revisa el importe del documento.')
+          if (documento?.tasa !== '' && documento?.tasa != null && (!Number.isFinite(Number(documento.tasa)) || Number(documento.tasa) <= 0)) return setMensajePago('Revisa la tasa del documento.')
           await actualizar({ documentoExterno:documento?.tipo ? { ...documento, registradoEn:new Date().toISOString() } : null })
           setDocumento(null); setMensajePago('Referencia del documento guardada.')
         }}>Guardar referencia</button>
