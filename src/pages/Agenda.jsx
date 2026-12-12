@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, ESTADOS_PEDIDO, codigoPedido } from '../db.js'
 import { analizarAgenda } from '../lib/agenda.js'
+import { colaProduccion } from '../lib/cola-produccion.js'
 import { resumenProduccion } from '../lib/produccion.js'
 import { usd, fecha, hoy } from '../lib/format.js'
 
@@ -17,10 +18,13 @@ const FILTROS = [
 
 export default function Agenda() {
   const pedidos = useLiveQuery(() => db.pedidos.toArray(), [], [])
+  const activos = useLiveQuery(() => db.activos.toArray(), [], [])
   const [filtro, setFiltro] = useState('todos')
+  const [maquina, setMaquina] = useState('todas')
   const [buscar, setBuscar] = useState('')
   const agenda = useMemo(() => analizarAgenda(pedidos, hoy()), [pedidos])
   const flujo = resumenProduccion(pedidos)
+  const trabajos = colaProduccion(pedidos, activos, hoy()).filter(t => maquina === 'todas' || (maquina === 'sin' ? !t.maquinas.length : t.maquinas.some(m => String(m.id) === maquina)))
   const lista = agenda.fichas.filter(p =>
     (filtro === 'todos' || (filtro === 'cobrar' ? p.saldo > 0.005 : p.urgencia === filtro)) &&
     `${codigoPedido(p.numero)} ${p.cliente || ''} ${p.notas || ''}`.toLowerCase().includes(buscar.toLowerCase()),
@@ -37,6 +41,10 @@ export default function Agenda() {
       <button className="tarjeta kpi agenda-accion" onClick={() => setFiltro('cobrar')}><div className="etiqueta">Por cobrar · activos</div><div className="valor">{usd(agenda.porCobrarActivos)}</div><div className="desglose">No incluye pedidos entregados</div></button>
     </div>
     <div className="tarjeta"><h2>Avance del taller por trabajo</h2><p><strong>{flujo.sinRuta}</strong> sin proceso asignado · <strong>{flujo.enProceso}</strong> en proceso · <strong>{flujo.terminados}</strong> con todas las etapas completadas</p><p className="muted">El conteo corresponde a los trabajos individuales de pedidos activos, no a pedidos completos.</p></div>
+    <div className="tarjeta"><h2>Cola por máquina</h2><p className="muted">Trabajos abiertos por fecha de entrega. Asigna el equipo al renglón del pedido para que aparezca aquí; la aprobación del arte se registra dentro del pedido.</p>
+      <label>Equipo <select value={maquina} onChange={e => setMaquina(e.target.value)}><option value="todas">Todos</option><option value="sin">Sin equipo asignado</option>{activos.map(a => <option key={a.id} value={a.id}>{a.nombre}</option>)}</select></label>
+      <div className="tabla-scroll"><table><thead><tr><th>Entrega</th><th>Trabajo</th><th>Equipo</th><th>Próxima etapa</th><th>Arte</th><th>Acción</th></tr></thead><tbody>{trabajos.map(t => <tr key={`${t.pedidoId}-${t.indice}`}><td>{t.dias === null ? 'Sin fecha' : t.dias < 0 ? `${-t.dias} día(s) tarde` : t.dias === 0 ? 'Hoy' : fecha(t.entrega)}</td><td><strong>{codigoPedido(t.numero)} · {t.descripcion || `Trabajo ${t.indice + 1}`}</strong><div className="desglose">{t.cliente || 'Sin cliente'}</div></td><td>{t.maquinas.map(m => m.nombre).join(', ') || 'Sin equipo'}</td><td>{t.etapa}</td><td>{t.aprobacion?.estado === 'aprobado' ? 'Aprobado' : t.aprobacion ? 'Revisión pendiente' : 'Sin registrar'}</td><td><Link to={'/pedidos/' + t.pedidoId}>Abrir →</Link></td></tr>)}{!trabajos.length && <tr><td colSpan={6} className="vacio">No hay trabajos para este equipo.</td></tr>}</tbody></table></div>
+    </div>
     {agenda.sinFecha.length > 0 && <div className="avisos"><strong>{agenda.sinFecha.length} pedido(s) sin fecha de entrega.</strong> Completa la fecha en cada pedido para poder priorizar la producción.</div>}
     <div className="tarjeta">
       <div className="encabezado"><div><h2>Cola de trabajo</h2><p className="muted">Pedidos activos ordenados por urgencia. Las entregas de hoy no se consideran atrasadas.</p></div></div>
