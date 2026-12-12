@@ -21,6 +21,7 @@ import Pedidos, { PedidoDetalle } from './pages/Pedidos.jsx'
 import Contactos from './pages/Contactos.jsx'
 import Gastos from './pages/Gastos.jsx'
 import Caja from './pages/Caja.jsx'
+import RegistroDocumental from './pages/RegistroDocumental.jsx'
 import Tesoreria from './pages/Tesoreria.jsx'
 import ReportesRentabilidad from './pages/ReportesRentabilidad.jsx'
 import CuentasPorCobrar from './pages/CuentasPorCobrar.jsx'
@@ -48,6 +49,7 @@ const MENU = [
   { to: '/cuentas-por-cobrar', icono: 'M3 6h18v12H3zM7 10h10M7 14h6', label: 'Cuentas por cobrar' },
   { to: '/reparto', icono: 'M12 3v9h9A9 9 0 1 1 12 3M15 3.5A9 9 0 0 1 20.5 9H15z', label: 'Reparto de utilidades' },
   { to: '/contabilidad', icono: 'M5 3h14v18H5zM9 7h6M9 11h6M9 15h3', label: 'Contabilidad' },
+  { to: '/registro-documental', icono: 'M4 3h16v18H4zM8 8h8M8 12h8M8 16h5', label: 'Documentos de ventas y compras' },
   { to: '/reportes-rentabilidad', icono: 'M3 20V10h4v10M10 20V4h4v16M17 20v-7h4v7', label: 'Reportes de rentabilidad' },
   { seccion: 'Ajustes' },
   { to: '/tasas', icono: 'M4 8h14l-3-3M20 16H6l3 3', label: 'Tasa de cambio' },
@@ -199,6 +201,7 @@ function Interfaz() {
           <Route path="/cuentas-por-cobrar" element={<CuentasPorCobrar />} />
           <Route path="/reparto" element={<Reparto />} />
           <Route path="/contabilidad" element={<Contabilidad />} />
+          <Route path="/registro-documental" element={<RegistroDocumental />} />
           <Route path="/reportes-rentabilidad" element={<ReportesRentabilidad />} />
           <Route path="/tasas" element={<Tasas />} />
           <Route path="/configuracion" element={<Configuracion />} />
