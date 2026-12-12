@@ -75,6 +75,12 @@ export function precioDesdeMargen(costo, margenPct) {
   return costo / (1 - m)
 }
 
+export function tarifaInvalida(item) {
+  if (item.tarifaUnidad == null || item.tarifaUnidad === '') return false
+  const valor = Number(item.tarifaUnidad)
+  return !Number.isFinite(valor) || valor <= 0 || Math.abs(valor * 100 - Math.round(valor * 100)) > 1e-7
+}
+
 export function totalCostosFijos(config) {
   return (config.costosFijos || []).reduce((s, c) => s + n(c.monto), 0)
 }
@@ -147,12 +153,14 @@ export function calcularCotizacion(cot, { productos, activos, config }) {
     const costo = d.total + parteFijos
     const linea = lineas.find((l) => l.id === Number(it.lineaId))
     const margen = it.margenPct !== '' && it.margenPct != null ? n(it.margenPct) : n(linea?.margenPct)
-    const precioLista = precioDesdeMargen(costo, margen)
+    const tarifa = it.tarifaUnidad == null || it.tarifaUnidad === '' ? null : Number(it.tarifaUnidad)
+    const precioLista = tarifa == null ? precioDesdeMargen(costo, margen) : redondear(tarifa * n(it.cantidad))
     const escala = descuentoPorCantidad(it.cantidad, it.escalasCantidad)
     // Descuento manual y por volumen se combinan multiplicativamente; los
     // tramos NO se acumulan. Ningún descuento altera los costos reales.
     const manual = Math.min(100, Math.max(0, n(it.descuentoPct)))
-    const precio = precioLista * (1 - manual / 100) * (1 - escala.descuentoPct / 100)
+    const calculado = precioLista * (1 - manual / 100) * (1 - escala.descuentoPct / 100)
+    const precio = tarifa == null ? calculado : redondear(calculado)
     const descuento = precioLista - precio
     const cant = n(it.cantidad)
     return {
@@ -219,7 +227,10 @@ export function avisosCotizacion(cot, { productos, activos, config }) {
   if (!n(cot.tasa)) av.add('No hay tasa de cambio cargada: no se puede mostrar el total en Bs.')
   for (const it of cot.items || []) {
     const linea = (config.lineas || []).find((l) => l.id === Number(it.lineaId))
-    if ((it.margenPct === '' || it.margenPct == null) && linea && linea.margenPct == null)
+    if (tarifaInvalida(it))
+      av.add(`La tarifa de «${it.descripcion || 'servicio'}» debe ser positiva y tener hasta dos decimales.`)
+    if ((it.tarifaUnidad == null || it.tarifaUnidad === '') &&
+      (it.margenPct === '' || it.margenPct == null) && linea && linea.margenPct == null)
       av.add(`Falta el margen de la línea «${linea.nombre}» (Configuración).`)
     for (const m of it.materiales || []) {
       const p = productos.find((x) => x.id === Number(m.productoId))

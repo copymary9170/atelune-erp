@@ -25,6 +25,12 @@ export default function ItemEditor({ item, onCambio, productos, activos, config,
           opciones={lineas.map((l) => ({ value: l.id, label: l.nombre }))} />
         {esCotizacion && <Campo className="angosto" label="Cantidad" tipo="number" valor={item.cantidad} onCambio={(v) => set('cantidad', v)} />}
       </div>
+      <div className="fila">
+        <Campo label="Tarifa fija por unidad ($, opcional)" tipo="number" valor={item.tarifaUnidad}
+          onCambio={v => set('tarifaUnidad',v)} ayuda="Si la indicas, sustituye el precio calculado desde el margen. El costo sigue calculándose desde materiales, máquinas y mano de obra." />
+        <Selector label="Unidad de venta" valor={item.unidadTarifa || 'unidad'} onCambio={v => set('unidadTarifa',v)}
+          opciones={['unidad','hoja','pliego','pieza','cm²','m²','gramo','kg','minuto','hora','metro'].map(v => ({value:v,label:v}))} />
+      </div>
 
       <div className="subtabla">
         <h4>Materiales por unidad</h4>

@@ -40,3 +40,15 @@ test('la cotización rápida omite el precio si faltan configuración o insumos'
   assert.match(sinMargen.avisos.join(), /margen/)
   assert.equal(sinMargen.cotizacion, undefined)
 })
+
+test('tarifa por hoja conserva costo real y no depende del margen de la línea', () => {
+  const servicio = { ...plantilla, tarifaUnidad:0.35, unidadTarifa:'hoja', minutosDiseno:0,
+    escalasCantidad:[] }
+  const contexto = { ...datos, config:{...datos.config, lineas:[]} }
+  const r = calcularCotizacionRapida(servicio,3,contexto)
+  assert.deepEqual(r.avisos,[])
+  assert.ok(Math.abs(r.cotizacion.calculo.renglones[0].precio - 1.05) < 1e-9)
+  assert.ok(r.cotizacion.calculo.costoTotal > r.cotizacion.calculo.total)
+  assert.equal(r.cotizacion.items[0].unidadTarifa,'hoja')
+  assert.match(calcularCotizacionRapida({...servicio,tarifaUnidad:-1},3,contexto).avisos.join(' '),/tarifa/)
+})
