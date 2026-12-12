@@ -82,7 +82,7 @@ export default function Caja() {
         </div>
         <p className="ayuda">Saldo inicial: efectivo al abrir. Efectivo contado: suma física de billetes y monedas al cerrar.</p>
         {previo && <p className="ayuda">Último cierre de {metodo}: {formatoFecha(previo.fecha)} · contado {dinero(previo.contado, previo.moneda)}. Se incluyen los movimientos desde ese cierre hasta la fecha seleccionada. <button type="button" className="sec mini" onClick={() => setInicial(previo.contado)}>Usar como apertura</button> {inicial != null && !aperturaOrigen && <span className="pendiente">La apertura difiere del último cierre; explica la diferencia en la nota.</span>}</p>}
-        <p className="ayuda">No se mezclan dólares y bolívares. Los registros guardados originalmente en USD y pagados en efectivo Bs requieren la tasa indicada en cada operación.</p>
+        <details className="ayuda"><summary>Cómo se calcula cada moneda</summary><p>El efectivo en dólares y en bolívares se arquea por separado. Si una operación en USD se pagó con efectivo Bs, se usa la tasa guardada en esa operación.</p></details>
         {cargando && <p className="muted">Cargando los documentos...</p>}
         {resumen && <>
           <div className="grid g3">
@@ -90,7 +90,7 @@ export default function Caja() {
             <div className="tarjeta kpi"><div className="etiqueta">Salidas registradas</div><div className="valor">{dinero(resumen.salidas, resumen.moneda)}</div></div>
             <div className="tarjeta kpi"><div className="etiqueta">Saldo esperado</div><div className="valor">{resultado ? dinero(resultado.esperado, resumen.moneda) : 'Pendiente'}</div></div>
           </div>
-          {!!faltantes.length && <p role="alert" className="pendiente">{faltantes.length} movimiento(s) sin tasa de cambio o con importe inválido. El total es parcial. Corrige los registros de origen antes de cerrar; no se asigna ninguna tasa automáticamente.</p>}
+          {!!faltantes.length && <p role="alert" className="pendiente">{faltantes.length} {faltantes.length === 1 ? 'movimiento' : 'movimientos'} sin tasa de cambio o con importe inválido. El total es parcial. Corrige los registros de origen antes de cerrar; no se asigna ninguna tasa automáticamente.</p>}
           {resultado && <p className={resultado.diferencia === 0 ? 'etiqueta-tipo ok' : 'pendiente'}>
             Diferencia de arqueo: <strong>{dinero(resultado.diferencia, resumen.moneda)}</strong> {resultado.diferencia === 0 ? '(cuadra)' : '(revisar faltante o sobrante)'}
           </p>}
@@ -104,7 +104,7 @@ export default function Caja() {
                   <td className="num">{r.estado === 'ok' && r.signo === -1 ? dinero(r.importe, resumen.moneda) : '—'}</td>
                   <td>{r.estado === 'ok' ? 'Registrado' : r.estado === 'sin_tasa' ? 'Falta tasa' : 'Importe inválido'}</td>
                 </tr>)}
-                {!resumen.registros.length && <tr><td colSpan={5} className="vacio">No hay movimientos de efectivo para este día y método.</td></tr>}
+                {!resumen.registros.length && <tr><td colSpan={5} className="vacio vacio-caja">No hay movimientos de efectivo para este día y método.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -146,7 +146,7 @@ export default function Caja() {
               <td className="num">{dinero(c.contado,c.moneda)}</td>
               <td className="num">{dinero(c.diferencia,c.moneda)}</td><td>{c.nota || '—'}</td>
             </tr>)}
-            {!cierres?.length && <tr><td colSpan={8} className="vacio">Todavía no hay cierres registrados.</td></tr>}
+            {!cierres?.length && <tr><td colSpan={8} className="vacio vacio-caja">Todavía no hay cierres registrados. Completa el arqueo de arriba para registrar el primero.</td></tr>}
           </tbody>
         </table></div>
       </div>

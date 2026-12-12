@@ -124,7 +124,7 @@ export default function Inventario() {
                 </tr>
               ))}
               {!filtrados.length && (
-                <tr><td colSpan={6} className="vacio">{productos.length ? 'Ningún producto coincide con el filtro.' : 'Aún no hay productos. Crea el primero con «+ Nuevo producto».'}</td></tr>
+                <tr><td colSpan={6} className="vacio vacio-inventario">{productos.length ? 'Ningún producto coincide con el filtro.' : 'Aún no hay productos. Crea el primero con «+ Nuevo producto» para registrar una compra.'}</td></tr>
               )}
             </tbody>
           </table>
