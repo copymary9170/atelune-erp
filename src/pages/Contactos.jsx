@@ -15,6 +15,11 @@ const TIPOS = {
     descripcion: 'Historial de cotizaciones, pedidos y lo que te deben.',
     campos: [
       ['nombre', 'Nombre o empresa'],
+      ['razonSocial', 'Razón social (si difiere del nombre)'],
+      ['rif', 'RIF'],
+      ['cedula', 'Cédula'],
+      ['pasaporte', 'Pasaporte'],
+      ['domicilioFiscal', 'Domicilio fiscal'],
       ['telefono', 'Teléfono / WhatsApp'],
       ['instagram', 'Instagram / TikTok'],
       ['email', 'Correo'],
@@ -105,6 +110,8 @@ function ContactoForm({ tipo, inicial, onCerrar }) {
   const nuevo = !inicial.id
   async function guardar() {
     if (!x.nombre?.trim()) return alert('Escribe el nombre.')
+    if (tipo === 'clientes' && x.rif?.trim() && !/^[VEJPGC]-?\d{6,10}-?\d$/i.test(x.rif.trim()))
+      return alert('Revisa el formato del RIF. Puedes dejarlo vacío si aún no lo tienes.')
     await db[tipo].put({ ...x, nombre: x.nombre.trim() })
     onCerrar()
   }

@@ -24,6 +24,7 @@ export default function Reventa() {
   const nuevaLinea = () => ({ productoId: '', unidadVenta: 'uso', cantidad: null,
     promocion: false, cantidadPromo: 3, precioPromo: 1 })
   const [items, setItems] = useState([nuevaLinea()])
+  const [aplicarIva, setAplicarIva] = useState(false)
   const [venta, setVenta] = useState({ cliente: '', fecha: hoy(), tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
   const [mensaje, setMensaje] = useState('')
   const [ocupado, setOcupado] = useState(false)
@@ -41,7 +42,7 @@ export default function Reventa() {
   const cambioPendiente = Number(margenActual) !== Number(margenGuardado)
   const propuesta = p => prepararVentaInventario(p, 1, 'uso', margenGuardado)
   let carrito = null, errorCarrito = ''
-  try { carrito = calcularCarritoReventa(items, productos, margenGuardado) }
+  try { carrito = calcularCarritoReventa(items, productos, margenGuardado, aplicarIva) }
   catch (error) { errorCarrito = error.message }
   const cambiarItem = (i, cambios) => setItems(actual => actual.map((item, j) => j === i ? { ...item, ...cambios } : item))
   const monedaPago = monedaMetodoPago(cobro.metodo) || cobro.moneda
@@ -53,7 +54,7 @@ export default function Reventa() {
     } catch (error) { errorCobro = error.message }
   }
   // Cualquier cambio en artículos, precios, tasa o forma de cobro invalida la revisión.
-  const firma = JSON.stringify({ items, venta, cobro, margenGuardado, carrito, monedaPago, apartadoId, apartados })
+  const firma = JSON.stringify({ items, venta, cobro, margenGuardado, carrito, monedaPago, apartadoId, apartados, aplicarIva })
   const vistaVigente = vistaPrevia === firma
   const ventaValida = !!carrito && Number(venta.tasa) > 0 && (cobro.opcion !== 'ahora' || !!cobroValido)
 
@@ -73,7 +74,7 @@ export default function Reventa() {
     setOcupado(true)
     let creada = null
     try {
-      creada = await registrarVentaReventa({ ...venta, items, apartadoId, totalEsperado: carrito.total, costoEsperado: carrito.costo })
+      creada = await registrarVentaReventa({ ...venta, items, apartadoId, aplicarIva, totalEsperado: carrito.total, costoEsperado: carrito.costo })
       let estadoCobro = null
       if (cobro.opcion === 'ahora') {
         estadoCobro = await guardarCobro(creada.id, {
@@ -83,6 +84,7 @@ export default function Reventa() {
         })
       }
       setItems([nuevaLinea()])
+      setAplicarIva(false)
       setVistaPrevia(null)
       setApartadoId(null)
       setVenta({ cliente: '', fecha: hoy(), tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
@@ -162,6 +164,8 @@ export default function Reventa() {
       {!apartados.some(a => a.estado === 'activo') && <p>No hay apartados activos.</p>}
     </div>
     <div className="tarjeta"><h2>Registrar venta</h2>
+      <label className="campo"><span>Calcular IVA según cada artículo</span><input type="checkbox" checked={aplicarIva} onChange={e => setAplicarIva(e.target.checked)} /></label>
+      {aplicarIva && <p className="ayuda">Clasifica cada artículo y su alícuota en Inventario antes de vender. El IVA se agrega al precio de venta.</p>}
       {items.map((item, i) => {
         const p = productos.find(x => x.id === Number(item.productoId))
         const normal = prepararVentaInventario(p, item.cantidad, item.unidadVenta, margenGuardado)
@@ -224,7 +228,7 @@ export default function Reventa() {
       </div>
       {carrito && <p>Venta total: <strong>{usd(carrito.total)}</strong>
         {equivalenteBs(carrito.total, venta.tasa) != null && <> / <strong>{bs(equivalenteBs(carrito.total, venta.tasa))}</strong></>}
-        {' · '}Costo: {usd(carrito.costo)} · Ganancia estimada: {usd(carrito.ganancia)}
+        {' · '}IVA: {usd(carrito.iva)} · Costo: {usd(carrito.costo)} · Ganancia estimada antes de IVA: {usd(carrito.ganancia)}
         {carrito.pierdeDinero && <strong className="pendiente"> · Hay artículos por debajo del costo</strong>}</p>}
       {cobro.opcion === 'ahora' && carrito && <p className={errorCobro ? 'pendiente' : 'ayuda'}>
         {errorCobro || `Se registrará el cobro completo de ${monedaPago === 'Bs' ? bs(cobroValido.importePago) : usd(cobroValido.importePago)} con ${cobro.metodo}.`}</p>}
@@ -244,6 +248,7 @@ export default function Reventa() {
           {venta.tasaDetalle?.fuenteExterna && ` · ${venta.tasaDetalle.fuenteExterna}`}</p>
         <p><strong>Total: {usd(carrito.total)} / {bs(equivalenteBs(carrito.total, venta.tasa))}</strong>
           {' · '}Costo: {usd(carrito.costo)} · Ganancia estimada: {usd(carrito.ganancia)}</p>
+        {carrito.ivaDesglose.map(g => <p key={g.tipo + g.tasa}>Base {g.tipo} {g.tasa ? `${g.tasa} %` : ''}: {usd(g.base)} · IVA {usd(g.iva)}</p>)}
         <p>{cobro.opcion === 'ahora' ? `Cobrar ahora: ${monedaPago === 'Bs' ? bs(cobroValido.importePago) : usd(cobroValido.importePago)} · ${cobro.metodo}` : 'Quedará pendiente de cobro.'}</p>
         {carrito.pierdeDinero && <p className="pendiente">Hay artículos por debajo del costo.</p>}
         <div className="fila"><button className="sec" onClick={() => setVistaPrevia(null)}>Volver a editar</button>

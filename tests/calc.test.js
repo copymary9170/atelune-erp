@@ -64,9 +64,9 @@ test('cotización completa (valores de prueba ficticios)', () => {
   assert.equal(r(res.margenReal), 0.5)
 
   const res2 = c.calcularCotizacion({ ...cot, metodoPagoIdx: 1, aplicarIva: true }, { productos, activos, config })
-  // 25.4/0.9 = 28.2222 ; IVA 16% => 32.7378
+  // 25.4/0.9 = 28.2222 ; la base se redondea a centavos y el IVA a 4.52.
   assert.equal(r(res2.comision), r(25.4 / 0.9 - 25.4))
-  assert.equal(r(res2.total), r((25.4 / 0.9) * 1.16))
+  assert.equal(r(res2.total), r(25.4 / 0.9 + 4.52))
 })
 
 test('avisos por datos pendientes', () => {

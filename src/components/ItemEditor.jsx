@@ -120,6 +120,13 @@ export default function ItemEditor({ item, onCambio, productos, activos, config,
           <Campo label="Descuento (%)" tipo="number" valor={item.descuentoPct} onCambio={(v) => set('descuentoPct', v)} />
         </div>
       )}
+      <div className="fila">
+        <Selector label="Clasificación de IVA" valor={item.ivaTipo || 'legado'} onCambio={v => set('ivaTipo', v)}
+          opciones={[{value:'pendiente',label:'Pendiente de clasificar'}, {value:'gravado',label:'Gravado (indicar %) '},
+            {value:'exento',label:'Exento'}, {value:'exonerado',label:'Exonerado'}, {value:'no_sujeto',label:'No sujeto'},
+            ...(!item.ivaTipo ? [{value:'legado',label:'Anterior: tasa general de Configuración'}] : [])]} />
+        {item.ivaTipo === 'gravado' && <Campo label="Alícuota de este renglón (%)" tipo="number" valor={item.ivaPct} onCambio={v => set('ivaPct', v)} />}
+      </div>
     </>
   )
 }

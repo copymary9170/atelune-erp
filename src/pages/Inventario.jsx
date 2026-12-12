@@ -217,6 +217,12 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
           opciones={lineas.map((l) => ({ value: l.id, label: l.nombre }))} />
       </div>
       <div className="fila">
+        <Selector label="Clasificación de IVA para venta al detal" valor={p.ivaTipo || 'pendiente'} onCambio={v => set('ivaTipo', v)}
+          opciones={[{value:'pendiente',label:'Pendiente de clasificar'}, {value:'gravado',label:'Gravado (indicar %)'},
+            {value:'exento',label:'Exento'}, {value:'exonerado',label:'Exonerado'}, {value:'no_sujeto',label:'No sujeto'}]} />
+        {p.ivaTipo === 'gravado' && <Campo label="Alícuota (%)" tipo="number" valor={p.ivaPct} onCambio={v => set('ivaPct', v)} />}
+      </div>
+      <div className="fila">
         <Selector label="Unidad en que compras" valor={p.unidadCompra} onCambio={(v) => set('unidadCompra', v)} opciones={opcionesUnidad} />
         <Selector label="Unidad en que usas/vendes" valor={p.unidadUso} onCambio={(v) => set('unidadUso', v)} opciones={opcionesUnidad} />
         <Campo label={`${p.unidadUso || 'unidades'} por cada ${p.unidadCompra || 'unidad'}`} tipo="number" valor={p.factor} onCambio={(v) => set('factor', v)} />

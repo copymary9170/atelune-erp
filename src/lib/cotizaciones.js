@@ -6,6 +6,7 @@ export const itemVacio = () => ({
   descripcion: '', lineaId: '', cantidad: 1, materiales: [], maquinas: [],
   minutosDiseno: null, minutosProduccion: null, mermaPct: null, extras: [],
   margenPct: null, descuentoPct: null, escalasCantidad: [],
+  ivaTipo:'pendiente', ivaPct:null,
 })
 
 export function itemDesdePlantilla(plantilla, cantidad = 1) {
@@ -24,6 +25,7 @@ export function borradorCotizacion() {
 export function resumenCalculo(r) {
   return {
     total: r.total, totalBs: r.totalBs, subtotal: r.subtotal, envio: r.envio, comision: r.comision, iva: r.iva,
+    ivaDesglose:r.ivaDesglose, ivaError:r.ivaError,
     costoTotal: r.costoTotal, ganancia: r.ganancia, margenReal: r.margenReal,
     renglones: r.renglones.map(x => ({ precio: x.precio, precioUnitario: x.precioUnitario, descuento: x.descuento,
       descuentoCantidadPct: x.descuentoCantidadPct, umbralCantidad: x.umbralCantidad })),

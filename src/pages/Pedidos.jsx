@@ -91,6 +91,7 @@ export function PedidoDetalle() {
   const navigate = useNavigate()
   const p = useLiveQuery(() => db.pedidos.get(Number(id)).then((x) => x ?? null), [id])
   const productos = useLiveQuery(() => db.productos.toArray(), [], [])
+  const clienteFiscal = useLiveQuery(() => p?.clienteId ? db.clientes.get(p.clienteId) : null, [p?.clienteId])
   const movimientosPedido = useLiveQuery(() => db.movimientos.where('pedidoId').equals(Number(id)).toArray(), [id])
   const gastosPedido = useLiveQuery(() => db.gastos.filter(g => g.pedidoId === Number(id) && g.tipo === 'gasto').toArray(), [id], [])
   const cot = useLiveQuery(() => (p?.cotizacionId ? db.cotizaciones.get(p.cotizacionId) : undefined), [p?.cotizacionId])
@@ -164,6 +165,7 @@ export function PedidoDetalle() {
           <Campo label="Número" valor={(documento ?? p.documentoExterno)?.numero || ''} onCambio={numero => setDocumento(x => ({ ...(x ?? p.documentoExterno), numero }))} />
           <Campo label="Fecha del documento" tipo="date" valor={(documento ?? p.documentoExterno)?.fecha || ''} onCambio={fecha => setDocumento(x => ({ ...(x ?? p.documentoExterno), fecha }))} />
           <Campo label="RIF del receptor, si consta" valor={(documento ?? p.documentoExterno)?.rif || ''} onCambio={rif => setDocumento(x => ({ ...(x ?? p.documentoExterno), rif }))} />
+          <Campo label="Cédula del receptor, si consta" valor={(documento ?? p.documentoExterno)?.cedula || ''} onCambio={cedula => setDocumento(x => ({ ...(x ?? p.documentoExterno), cedula }))} />
           <Campo label="Número de control, si consta" valor={(documento ?? p.documentoExterno)?.numeroControl || ''} onCambio={numeroControl => setDocumento(x => ({ ...(x ?? p.documentoExterno), numeroControl }))} />
           <Selector label="Moneda del documento" valor={(documento ?? p.documentoExterno)?.moneda || ''} vacio="Sin registrar" onCambio={moneda => setDocumento(x => ({ ...(x ?? p.documentoExterno), moneda }))}
             opciones={[{value:'Bs',label:'Bolívares'},{value:'USD',label:'USD'},{value:'EUR',label:'EUR'}]} />
@@ -172,9 +174,15 @@ export function PedidoDetalle() {
         </div>
         <button className="sec" disabled={!documento} onClick={async () => {
           if (documento?.tipo && (!documento.numero?.trim() || !documento.fecha)) return setMensajePago('Escribe número y fecha del documento.')
+          if (documento?.tipo === 'factura' && !(documento.rif?.trim() || documento.cedula?.trim() || clienteFiscal?.rif?.trim() || clienteFiscal?.cedula?.trim()))
+            return setMensajePago('Para referenciar una factura externa, registra RIF o cédula del receptor en Clientes o aquí.')
           if (documento?.importe !== '' && documento?.importe != null && (!Number.isFinite(Number(documento.importe)) || Number(documento.importe) < 0)) return setMensajePago('Revisa el importe del documento.')
           if (documento?.tasa !== '' && documento?.tasa != null && (!Number.isFinite(Number(documento.tasa)) || Number(documento.tasa) <= 0)) return setMensajePago('Revisa la tasa del documento.')
-          await actualizar({ documentoExterno:documento?.tipo ? { ...documento, registradoEn:new Date().toISOString() } : null })
+          await actualizar({ documentoExterno:documento?.tipo ? { ...documento,
+            rif:documento.rif?.trim() || clienteFiscal?.rif?.trim() || '',
+            cedula:documento.cedula?.trim() || clienteFiscal?.cedula?.trim() || '',
+            razonSocial:clienteFiscal?.razonSocial || clienteFiscal?.nombre || p.cliente || '',
+            domicilioFiscal:clienteFiscal?.domicilioFiscal || '', registradoEn:new Date().toISOString() } : null })
           setDocumento(null); setMensajePago('Referencia del documento guardada.')
         }}>Guardar referencia</button>
       </div>
@@ -193,6 +201,8 @@ export function PedidoDetalle() {
           <table className="resumen" style={{ marginTop: 10 }}>
             <tbody>
               <tr className="total"><td>Total del pedido</td><td className="num">{usd(p.total)}</td></tr>
+              {Array.isArray(p.ivaDesglose) && <tr><td>Base antes de IVA</td><td className="num">{usd(p.subtotal)}</td></tr>}
+              {(p.ivaDesglose || []).map(g => <tr key={g.tipo + ':' + g.tasa}><td>{g.tipo} {g.tasa ? `${g.tasa} %` : ''}</td><td className="num">Base {usd(g.base)} · IVA {usd(g.iva)}</td></tr>)}
               <tr className="desglose"><td>Costo estimado · ganancia estimada</td><td className="num">{usd(p.costoTotal)} · {usd(p.ganancia)}</td></tr>
             </tbody>
           </table>

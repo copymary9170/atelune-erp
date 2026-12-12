@@ -52,6 +52,7 @@ export default function CotizacionEditor() {
   }
 
   async function guardar(siguiente) {
+    if (r.ivaError) { setAviso(r.ivaError); return }
     if (escalasConError) { setAviso('Corrige los escalones por cantidad antes de guardar.'); return }
     await db.cotizaciones.put({ ...c, calculo: resumenCalculo(r) })
     setAviso('Guardada ✓')
@@ -72,6 +73,7 @@ export default function CotizacionEditor() {
 
   async function convertirEnPedido() {
     if (!c.items.length) return
+    if (r.ivaError) { setAviso(r.ivaError); return }
     if (/(?:\b(?:bs\.?|ves|bol[ií]var(?:es)?)\b|pago\s*m[oó]vil)/i.test(datos.config.metodosPago?.[c.metodoPagoIdx]?.nombre || '') && !(Number(c.tasa) > 0)) {
       setAviso('Selecciona una tasa completa antes de convertir un pedido que se cobrará en bolívares.')
       return
@@ -199,7 +201,7 @@ export default function CotizacionEditor() {
             onCambio={cambios => setC(actual => ({ ...actual, ...cambios }))} />
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', color: 'var(--texto)' }}>
             <input type="checkbox" style={{ width: 'auto' }} checked={!!c.aplicarIva} onChange={(e) => set('aplicarIva', e.target.checked)} />
-            Aplicar IVA {datos.config.ivaPct != null ? `(${datos.config.ivaPct} %)` : <span className="pendiente">(falta el % en Configuración)</span>}
+            Calcular IVA según la clasificación de cada trabajo
           </label>
           <Campo label="Notas para el cliente" tipo="textarea" valor={c.notas} onCambio={(v) => set('notas', v)} />
         </div>
@@ -212,7 +214,9 @@ export default function CotizacionEditor() {
               <tr><td>Subtotal trabajos</td><td className="num">{usd(r.subtotal)}</td></tr>
               {r.envio > 0 && <tr><td>Envío</td><td className="num">{usd(r.envio)}</td></tr>}
               {r.comision > 0 && <tr><td>Comisión método de pago</td><td className="num">{usd(r.comision)}</td></tr>}
-              {r.iva > 0 && <tr><td>IVA</td><td className="num">{usd(r.iva)}</td></tr>}
+              {r.ivaDesglose.map(g => <tr key={g.tipo + ':' + g.tasa}><td>Base {g.tipo} {g.tasa ? `(${g.tasa} %)` : ''}</td><td className="num">{usd(g.base)} · IVA {usd(g.iva)}</td></tr>)}
+              {r.ivaError && <tr><td colSpan={2} className="pendiente">{r.ivaError}</td></tr>}
+              {r.iva > 0 && <tr><td>IVA total</td><td className="num">{usd(r.iva)}</td></tr>}
               <tr className="total"><td>Total</td><td className="num">{usd(r.total)}</td></tr>
               <tr><td>Total en bolívares {etiquetaTasa ? '(' + etiquetaTasa + ')' : ''}</td><td className="num">{r.totalBs != null ? bs(r.totalBs) : <span className="pendiente">falta tasa</span>}</td></tr>
             </tbody>

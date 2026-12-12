@@ -686,6 +686,7 @@ export async function crearVentaRapidaServicio({ plantillaId, cantidad, precioVi
     const registradoEn = new Date().toISOString()
     const fecha = fechaContable(registradoEn)
     const resultado = calcularCotizacion(cot, datos)
+    if (resultado.ivaError) throw new Error(resultado.ivaError)
     const id = await db.pedidos.add({
       numero:(ultimo?.numero ?? 0) + 1, fecha, fechaEntrega:fecha, estado:'entregado',
       origen:'venta_rapida_servicio', cliente:String(cliente).trim(), contactoCliente:'', clienteId:null,
@@ -783,6 +784,7 @@ export async function crearPedidoDesdeCotizacion(cotId) {
     const config = await getConfig()
     const datosCalc = { productos: await db.productos.toArray(), activos: await db.activos.toArray(), config }
     const calc = calcularCotizacion(cot, datosCalc)
+    if (calc.ivaError) throw new Error(calc.ivaError)
     const ultimo = await db.pedidos.orderBy('numero').last()
     const registradoEn = new Date().toISOString()
     const hoyIso = fechaContable(registradoEn)
@@ -806,7 +808,7 @@ export async function crearPedidoDesdeCotizacion(cotId) {
       subtotal: calc.subtotal,
       envio: calc.envio,
       comision: calc.comision,
-      iva: calc.iva,
+      iva: calc.iva, ivaDesglose:structuredClone(calc.ivaDesglose),
       costoTotal: calc.costoTotal,
       ganancia: calc.ganancia,
       tasa: cot.tasa,
@@ -960,7 +962,7 @@ export async function guardarPagoFactura(datos) {
 }
 
 /** Venta de mostrador: reutiliza pedidos, cartera, contabilidad y kardex. */
-export async function registrarVentaReventa({ items, productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '', tasa, tasaDetalle, totalEsperado, costoEsperado, apartadoId = null }) {
+export async function registrarVentaReventa({ items, productoId, cantidad, unidadVenta = 'uso', fecha, cliente = '', tasa, tasaDetalle, totalEsperado, costoEsperado, apartadoId = null, aplicarIva = false }) {
   validarFechaOperacion(fecha)
   if (!Number.isFinite(Number(tasa)) || !(Number(tasa) > 0))
     throw new Error('Selecciona una tasa válida para mostrar el precio en bolívares.')
@@ -968,7 +970,7 @@ export async function registrarVentaReventa({ items, productoId, cantidad, unida
     const config = await getConfig()
     const articulos = items?.length ? items : [{ productoId, cantidad, unidadVenta }]
     const productos = await db.productos.toArray()
-    const carrito = calcularCarritoReventa(articulos, productos, config.margenReventaPct ?? 40)
+    const carrito = calcularCarritoReventa(articulos, productos, config.margenReventaPct ?? 40, aplicarIva)
     const apartados = config.apartadosReventa || []
     const apartado = apartadoId ? apartados.find(a => a.id === apartadoId && a.estado === 'activo') : null
     if (apartadoId && (!apartado || apartado.cliente !== cliente.trim() ||
@@ -996,9 +998,11 @@ export async function registrarVentaReventa({ items, productoId, cantidad, unida
       items: carrito.lineas.map(l => ({ descripcion: l.nombre + ' (' + l.unidad + ')', cantidad: l.cantidad,
         lineaId: productos.find(p => p.id === l.productoId)?.lineaId || 1, productoId: l.productoId,
         promocion: l.promocion, materiales: [] })),
-      precios: carrito.lineas.map(l => ({ precio: l.venta, precioUnitario: l.precioListaUnitario,
+      precios: carrito.lineas.map(l => ({ precio: redondear(l.venta + l.iva), ventaSinIva:l.venta, iva:l.iva,
+        ivaTipo:l.ivaTipo, ivaPct:l.ivaPct, precioUnitario: l.precioListaUnitario,
         costo: l.costo, promocion: l.promocion })),
-      total, subtotal: total, envio: 0, comision: 0, iva: 0, costoTotal: costo,
+      total, subtotal: carrito.subtotal, envio: 0, comision: 0, iva: carrito.iva,
+      ivaDesglose:structuredClone(carrito.ivaDesglose), costoTotal: costo,
       totalBs, precioUnitarioBs: carrito.lineas.length === 1 ? equivalenteBs(carrito.lineas[0].precioListaUnitario, tasa) : null,
       tasa: Number(tasa), tasaDetalle: detalleTasaOperacion(tasa, fecha, tasaDetalle),
       ganancia: redondear(total - costo), abonos: [], inventarioDescontado: true,
@@ -1108,7 +1112,23 @@ export async function registrarDevolucionReventa({ pedidoId, indice, cantidad, r
     const items = structuredClone(p.items), precios = structuredClone(p.precios)
     items[indice].cantidad -= q
     precios[indice].precio = redondear(Number(precio.precio) - importe)
+    if (Array.isArray(p.ivaDesglose)) {
+      const ivaDevuelta = ultima ? Number(precio.iva || 0) : redondear(Number(precio.iva || 0) * q / previo)
+      precios[indice].iva = redondear(Number(precio.iva || 0) - ivaDevuelta)
+      precios[indice].ventaSinIva = redondear(Number(precio.ventaSinIva || precio.precio) - (importe - ivaDevuelta))
+    }
     if (recuperable) precios[indice].costo = redondear(Number(precio.costo) - costo)
+    const subtotalNuevo = Array.isArray(p.ivaDesglose)
+      ? redondear(precios.reduce((s,l) => s + Number(l.ventaSinIva || 0),0)) : nuevoTotal
+    const ivaNuevo = Array.isArray(p.ivaDesglose)
+      ? redondear(precios.reduce((s,l) => s + Number(l.iva || 0),0)) : 0
+    const gruposIva = Array.isArray(p.ivaDesglose) ? [...precios.reduce((grupos,l) => {
+      const clave = `${l.ivaTipo}:${l.ivaPct}`
+      const anterior = grupos.get(clave) || { tipo:l.ivaTipo, tasa:l.ivaPct, base:0, iva:0 }
+      grupos.set(clave, { ...anterior, base:redondear(anterior.base + Number(l.ventaSinIva || 0)),
+        iva:redondear(anterior.iva + Number(l.iva || 0)) })
+      return grupos
+    },new Map()).values()] : undefined
     const abonos = [...(p.abonos || [])]
     if (reintegrar > 0) abonos.push({ monto: -reintegrar, montoBs: monedaReembolso === 'Bs' ? -reembolsoBs : null,
       metodo: metodo.trim(), tasa: tasaReembolso, tasaDetalle: tasaReembolso ? { tipo:'reembolso_real', fecha } : null, fecha,
@@ -1117,9 +1137,10 @@ export async function registrarDevolucionReventa({ pedidoId, indice, cantidad, r
       productoId: producto.id, importe, costo, recuperable: !!recuperable, reintegrar,
       metodo: reintegrar ? metodo.trim() : null, reembolsoBs: monedaReembolso === 'Bs' ? reembolsoBs : null,
       tasaReembolso, fecha, registradoEn }]
-    await db.pedidos.update(p.id, { items, precios, total: nuevoTotal, subtotal: nuevoTotal,
+    await db.pedidos.update(p.id, { items, precios, total: nuevoTotal, subtotal: subtotalNuevo,
+      iva:ivaNuevo, ...(gruposIva ? {ivaDesglose:gruposIva} : {}),
       totalBs: equivalenteBs(nuevoTotal, p.tasa), costoTotal: recuperable ? redondear(p.costoTotal - costo) : p.costoTotal,
-      ganancia: redondear(nuevoTotal - (recuperable ? p.costoTotal - costo : p.costoTotal)),
+      ganancia: redondear(subtotalNuevo - (recuperable ? p.costoTotal - costo : p.costoTotal)),
       abonos, devolucionesReventa, ...(!p.devolucionesReventa?.length ? {
         ventaOriginalReventa: { total:p.total, items:structuredClone(p.items), precios:structuredClone(p.precios) },
       } : {}), historial: [...(p.historial || []), { fecha:registradoEn, fechaContable:fecha, estado:'devolucion_reventa' }] })
