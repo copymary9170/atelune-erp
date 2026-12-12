@@ -97,6 +97,11 @@ export const LINEAS_INICIALES = [
   'Personalización en vinil',
   'Manualidades',
   'Diseño',
+  'Plastificado',
+  'Encuadernación',
+  'Anillado',
+  'Escaneo',
+  'Fotocopia',
 ]
 
 // Valores iniciales: todo lo que es un dato del negocio queda en blanco (null)

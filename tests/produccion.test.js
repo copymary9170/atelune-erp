@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { crearRuta, marcarEtapa, progresoRuta, resumenProduccion, obtenerRuta } from '../src/lib/produccion.js'
+import { crearRuta, marcarEtapa, progresoRuta, resumenProduccion, obtenerRuta, sugerirRuta, agregarLineasComplementarias } from '../src/lib/produccion.js'
 
 test('rutas para impresión, topper, sublimación y reventa', () => {
   for (const id of ['impresion', 'topper', 'sublimacion', 'personalizado', 'reventa']) {
@@ -32,4 +32,26 @@ test('no muta la ruta original', () => {
   const ruta = crearRuta('reventa'); const otra = marcarEtapa(ruta, 'calidad', true)
   assert.equal(ruta.etapas[0].completada, false)
   assert.equal(otra.etapas[0].completada, true)
+})
+
+test('3D, láser y acabados tienen etapas independientes y ordenadas', () => {
+  for (const id of ['impresion3d','grabadoLaser','plastificado','anillado','escaneo','fotocopia']) {
+    let ruta = crearRuta(id)
+    assert.ok(ruta.etapas.length >= 3)
+    assert.throws(() => marcarEtapa(ruta,ruta.etapas.at(-1).id,true),/anteriores/)
+    for (const etapa of ruta.etapas) ruta = marcarEtapa(ruta,etapa.id,true)
+    assert.equal(progresoRuta(ruta).completa,true)
+  }
+  assert.equal(sugerirRuta('Impresión 3D'),'impresion3d')
+  assert.equal(sugerirRuta('Grabado láser'),'grabadoLaser')
+  assert.equal(sugerirRuta('Fotocopia'),'fotocopia')
+})
+
+test('agrega líneas ausentes sin alterar IDs, nombres o márgenes existentes', () => {
+  const originales = [{id:3,nombre:'Impresión',margenPct:40},{id:9,nombre:'Plastificado',margenPct:25}]
+  const resultado = agregarLineasComplementarias(originales)
+  assert.deepEqual(resultado.slice(0,2),originales)
+  assert.equal(resultado.filter(l => l.nombre === 'Plastificado').length,1)
+  assert.equal(resultado.length,6)
+  assert.deepEqual(agregarLineasComplementarias(resultado),resultado)
 })

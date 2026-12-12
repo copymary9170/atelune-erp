@@ -7,6 +7,15 @@ export const ETAPAS = Object.freeze({
   corte: 'Corte (manual o máquina)',
   armado: 'Armado y acabados',
   planchado: 'Planchado / sublimación',
+  preparacion3d: 'Preparar modelo y laminado 3D',
+  impresion3d: 'Imprimir pieza 3D',
+  posprocesado3d: 'Retirar soportes y acabar pieza',
+  prepararLaser: 'Preparar archivo y material para láser',
+  grabado: 'Grabado o corte láser',
+  laminar: 'Preparar funda y plastificar',
+  perforar: 'Perforar hojas',
+  encuadernar: 'Encuadernar o anillar',
+  escanear: 'Escanear y comprobar archivo',
   calidad: 'Control de calidad y empaque',
 })
 
@@ -15,8 +24,40 @@ export const RUTAS = Object.freeze({
   topper: { nombre: 'Topper o papelería creativa', etapas: ['archivo', 'diseno', 'impresion', 'corte', 'armado', 'calidad'] },
   sublimacion: { nombre: 'Sublimación', etapas: ['archivo', 'diseno', 'impresion', 'corte', 'planchado', 'calidad'] },
   personalizado: { nombre: 'Personalizado / vinil', etapas: ['archivo', 'diseno', 'corte', 'armado', 'calidad'] },
+  impresion3d: { nombre: 'Impresión 3D', etapas: ['archivo', 'diseno', 'preparacion3d', 'impresion3d', 'posprocesado3d', 'calidad'] },
+  grabadoLaser: { nombre: 'Grabado láser', etapas: ['archivo', 'diseno', 'prepararLaser', 'grabado', 'calidad'] },
+  plastificado: { nombre: 'Plastificado', etapas: ['archivo', 'laminar', 'calidad'] },
+  anillado: { nombre: 'Anillado / encuadernación', etapas: ['archivo', 'perforar', 'encuadernar', 'calidad'] },
+  escaneo: { nombre: 'Escaneo', etapas: ['archivo', 'escanear', 'calidad'] },
+  fotocopia: { nombre: 'Fotocopia', etapas: ['archivo', 'impresion', 'calidad'] },
   reventa: { nombre: 'Producto de reventa', etapas: ['calidad'] },
 })
+
+export const LINEAS_COMPLEMENTARIAS = Object.freeze(['Plastificado','Encuadernación','Anillado','Escaneo','Fotocopia'])
+
+export function agregarLineasComplementarias(lineas = []) {
+  const resultado = lineas.map(l => ({...l}))
+  const nombres = new Set(resultado.map(l => String(l.nombre || '').trim().toLocaleLowerCase('es-VE')))
+  let id = Math.max(0,...resultado.map(l => Number(l.id) || 0))
+  for (const nombre of LINEAS_COMPLEMENTARIAS) {
+    if (nombres.has(nombre.toLocaleLowerCase('es-VE'))) continue
+    resultado.push({id:++id,nombre,margenPct:null})
+  }
+  return resultado
+}
+
+export function sugerirRuta(nombreLinea) {
+  const nombre = String(nombreLinea || '').toLocaleLowerCase('es-VE')
+  if (/3d/.test(nombre)) return 'impresion3d'
+  if (/grabad|l[aá]ser/.test(nombre)) return 'grabadoLaser'
+  if (/plastific/.test(nombre)) return 'plastificado'
+  if (/anillad|encuadern/.test(nombre)) return 'anillado'
+  if (/escane/.test(nombre)) return 'escaneo'
+  if (/fotocop/.test(nombre)) return 'fotocopia'
+  if (/sublim/.test(nombre)) return 'sublimacion'
+  if (/impresi[oó]n/.test(nombre)) return 'impresion'
+  return null
+}
 
 export const obtenerRuta = (produccion = {}, indice) => produccion[String(indice)] ?? null
 
