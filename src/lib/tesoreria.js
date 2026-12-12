@@ -22,9 +22,15 @@ export function libroTesoreria({ pedidos = [], gastos = [], movimientos = [], co
     return null
   }
   for (const p of pedidos) for (const [i,a] of (p.abonos || []).entries()) {
-    if (a.anulado || a.metodo !== metodo) continue
-    const v = monto(a, Number(a.monto), 'Cobro', `${p.numero || p.id}/${i}`)
-    if (v != null) agregar(a.fecha, 'pedido', p.id, v, a.reembolsoReventa ? 'Reembolso' : 'Cobro')
+    if (a.anulado) continue
+    if (a.metodo === metodo) {
+      const recibido = a.efectivoRecibido ?? (moneda === 'Bs' ? a.montoBs : a.monto)
+      const v = a.efectivoRecibido != null ? monto({ ...a, montoBs:moneda === 'Bs' ? recibido : a.montoBs },
+        Number(recibido),'Cobro',`${p.numero || p.id}/${i}`)
+        : monto(a, Number(a.monto), 'Cobro', `${p.numero || p.id}/${i}`)
+      if (v != null) agregar(a.fecha, 'pedido', p.id, v, a.reembolsoReventa ? 'Reembolso' : 'Cobro')
+    }
+    if (a.metodoVuelto === metodo && Number(a.vuelto) > 0) agregar(a.fecha,'vuelto',p.id,-Number(a.vuelto),'Vuelto')
   }
   for (const g of gastos) {
     if (g.pagadoCon !== metodo) continue

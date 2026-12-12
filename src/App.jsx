@@ -10,6 +10,7 @@ import Agenda from './pages/Agenda.jsx'
 import Inventario from './pages/Inventario.jsx'
 import Reventa from './pages/Reventa.jsx'
 import VentaRapida from './pages/VentaRapida.jsx'
+import Mostrador from './pages/Mostrador.jsx'
 import Activos from './pages/Activos.jsx'
 import Cotizaciones from './pages/Cotizaciones.jsx'
 import CotizacionEditor from './pages/CotizacionEditor.jsx'
@@ -33,6 +34,7 @@ const MENU = [
   { seccion: 'Ventas' },
   { to: '/reventa', icono: 'M3 7h18M5 7v14h14V7M8 3h8M9 12h6M9 16h6', label: 'Venta al detal' },
   { to: '/venta-rapida', icono: 'M4 5h16v14H4zM8 10h8M8 14h5', label: 'Venta rápida servicios' },
+  { to: '/mostrador', icono: 'M3 5h18v14H3zM7 10h4M14 10h3M7 15h10', label: 'Mostrador mixto' },
   { to: '/cotizaciones', icono: 'M6 2h9l5 5v15H6zM14 2v6h6M9 13h6M9 17h6', label: 'Cotizaciones' },
   { to: '/agenda', icono: 'M8 2v4M16 2v4M3 10h18M4 5h16v16H4zM8 15l3 3 5-5', label: 'Agenda del taller' },
   { to: '/pedidos', icono: 'M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10', label: 'Pedidos y producción' },
@@ -186,6 +188,7 @@ function Interfaz() {
           <Route path="/inventario" element={<Inventario />} />
           <Route path="/reventa" element={<Reventa />} />
           <Route path="/venta-rapida" element={<VentaRapida />} />
+          <Route path="/mostrador" element={<Mostrador />} />
           <Route path="/activos" element={<Activos />} />
           <Route path="/cotizaciones" element={<Cotizaciones />} />
           <Route path="/cotizaciones/:id" element={<CotizacionEditor />} />

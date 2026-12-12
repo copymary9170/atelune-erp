@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import { codigoPedido } from '../db.js'
 import { guardarCobro } from '../nube.js'
-import { calcularCobro } from '../lib/cobros.js'
+import { calcularCobro, calcularVuelto } from '../lib/cobros.js'
 import { resumenSaldoPedido } from '../lib/cuentas-cobrar.js'
 import { bs, fecha, hoy, usd } from '../lib/format.js'
 import { monedaMetodoPago } from '../lib/pagos.js'
@@ -19,6 +19,7 @@ export default function AbonoForm({ pedido, metodos, rapido = false, onCerrar, o
     fecha: hoy(), metodo: metodoInicial, moneda: '',
     importePago: !rapido && monedaMetodoPago(metodoInicial) === 'USD' && saldo > 0 ? String(saldo) : '',
     banco: '', nota: '', tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null,
+    efectivoRecibido:'', metodoVuelto:metodoInicial,
   }))
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
@@ -28,17 +29,23 @@ export default function AbonoForm({ pedido, metodos, rapido = false, onCerrar, o
   const monedaFija = monedaMetodoPago(a.metodo)
   const monedaPago = monedaFija || a.moneda
   const bancoAplicable = /transferencia|pago\s*m[oó]vil|banc|dep[oó]sito|zelle/i.test(a.metodo)
+  const esEfectivo = /efectivo/i.test(a.metodo) && !!monedaFija
   const saldoCambio = saldo !== saldoVisto
   const disponible = resumen && pedido.estado !== 'cancelado' && (!rapido || saldo > 0)
   const datos = { ...a, modo, monedaPago, banco: bancoAplicable ? a.banco : '', saldoEsperado: saldoVisto }
   let conversion
   let errorConversion
+  let cambio, errorCambio
   if (disponible && !saldoCambio) {
     try {
       conversion = calcularCobro(datos, saldo)
     } catch (e) {
       errorConversion = e.message
     }
+  }
+  if (conversion && a.efectivoRecibido !== '' && a.efectivoRecibido != null) {
+    try { cambio = calcularVuelto(datos, conversion.importePago) }
+    catch (e) { errorCambio = e.message }
   }
 
   function set(campo, valor) {
@@ -48,6 +55,8 @@ export default function AbonoForm({ pedido, metodos, rapido = false, onCerrar, o
       if (campo === 'metodo') {
         siguiente.moneda = ''
         siguiente.banco = ''
+        siguiente.efectivoRecibido = ''
+        siguiente.metodoVuelto = valor
       }
       if ((monedaMetodoPago(siguiente.metodo) || siguiente.moneda) !== (monedaMetodoPago(actual.metodo) || actual.moneda))
         siguiente.importePago = ''
@@ -57,7 +66,7 @@ export default function AbonoForm({ pedido, metodos, rapido = false, onCerrar, o
 
   async function guardar() {
     if (enviando.current || !disponible || saldoCambio) return
-    if (!conversion) return setError(errorConversion)
+    if (!conversion || errorCambio) return setError(errorCambio || errorConversion)
     enviando.current = true
     setGuardando(true)
     setError('')
@@ -112,12 +121,22 @@ export default function AbonoForm({ pedido, metodos, rapido = false, onCerrar, o
           {monedaPago === 'Bs' && <> · Equivalente: <strong>{usd(conversion.monto)}</strong></>}
           {monedaPago === 'USD' && conversion.montoBs != null && <> · Equivalente: <strong>{bs(conversion.montoBs)}</strong></>}
         </p>}
+        {esEfectivo && conversion && <div className="subtabla"><h4>Efectivo y vuelto (opcional)</h4>
+          <Campo label={`Efectivo recibido (${monedaPago})`} inputMode="decimal" valor={a.efectivoRecibido}
+            onCambio={v => set('efectivoRecibido',v)} />
+          {a.efectivoRecibido !== '' && <Selector label="Caja de donde sale el vuelto" valor={a.metodoVuelto}
+            onCambio={v => set('metodoVuelto',v)} opciones={metodos.filter(m => /efectivo/i.test(m.nombre) && monedaMetodoPago(m.nombre))
+              .map(m => ({value:m.nombre,label:m.nombre}))} />}
+          {cambio && <p>Vuelto: <strong>{cambio.monedaVuelto === 'Bs' ? bs(cambio.vuelto) : usd(cambio.vuelto)}</strong>
+            {' · '}Se registrará el efectivo recibido y la salida del vuelto en sus cajas.</p>}
+          {errorCambio && <p role="alert" className="pendiente">{errorCambio}</p>}
+        </div>}
         <Campo label="Nota (opcional)" valor={a.nota} onCambio={v => set('nota', v)} placeholder="N.º de referencia" />
       </>}
       {error && <p className="pendiente" role="alert">{error}</p>}
       <div className="modal-pie">
         <button className="sec" onClick={onCerrar} disabled={guardando}>Cancelar</button>
-        <button onClick={guardar} disabled={guardando || !disponible || saldoCambio}>
+        <button onClick={guardar} disabled={guardando || !disponible || saldoCambio || !!errorCambio}>
           {guardando ? 'Guardando…' : rapido ? 'Confirmar cobro' : 'Guardar pago'}
         </button>
       </div>
