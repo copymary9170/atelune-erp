@@ -911,17 +911,35 @@ export async function agregarDatos(datos) {
 // ---------- Compra de varios materiales ----------
 /** Cada importe de material llega en la moneda de la factura, antes del delivery. */
 export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, referencia, nota, tasa, tasaDetalle,
-  monedaFactura = 'USD', monedaPago, delivery, reparto, margenesDetal = {}, vencimiento = null }) {
+  monedaFactura = 'USD', monedaPago, delivery, reparto, margenesDetal = {}, vencimiento = null,
+  documentoExterno = null }) {
   validarFechaOperacion(fecha)
   if (vencimiento) validarFechaOperacion(vencimiento)
+  if (documentoExterno?.tipo === 'factura') {
+    if (!String(referencia || '').trim() || !String(documentoExterno.fecha || '').trim())
+      throw new Error('Indica número y fecha de la factura externa.')
+    if (!proveedorId) throw new Error('Selecciona el proveedor de la factura externa.')
+    validarFechaOperacion(documentoExterno.fecha)
+  }
+  for (const campo of ['base','iva']) if (documentoExterno?.[campo] !== '' && documentoExterno?.[campo] != null &&
+    (!Number.isFinite(Number(documentoExterno[campo])) || Number(documentoExterno[campo]) < 0))
+    throw new Error('La base y el IVA del documento deben ser importes no negativos.')
   if (pagadoCon === 'credito' && !proveedorId) throw new Error('Una compra a crédito necesita proveedor.')
   const calculo = calcularCompra({ importes: lineas.map(l => l.importeFactura ?? l.costoTotal),
     delivery, reparto, monedaFactura, pagadoCon, monedaPago, tasa })
   const detalle = detalleTasaOperacion(tasa, fecha, tasaDetalle)
   const facturaId = crypto.randomUUID()
-  return db.transaction('rw', db.productos, db.movimientos, db.config, db.auditoria, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.proveedores, db.config, db.auditoria, async () => {
+    const proveedorDocumento = proveedorId ? await db.proveedores.get(Number(proveedorId)) : null
+    if (documentoExterno?.tipo === 'factura' && !proveedorDocumento) throw new Error('El proveedor ya no existe.')
     for (const [i, l] of lineas.entries()) {
-      const compra = { ...calculo.lineas[i], facturaId, vencimiento:vencimiento || null }
+      const compra = { ...calculo.lineas[i], facturaId, vencimiento:vencimiento || null,
+        documentoExterno: documentoExterno?.tipo ? { tipo:documentoExterno.tipo,
+          fecha:documentoExterno.fecha || fecha, numero:String(referencia || '').trim(),
+          numeroControl:String(documentoExterno.numeroControl || '').trim(),
+          base:documentoExterno.base === '' || documentoExterno.base == null ? null : Number(documentoExterno.base),
+          iva:documentoExterno.iva === '' || documentoExterno.iva == null ? null : Number(documentoExterno.iva),
+          moneda:monedaFactura, proveedor:proveedorDocumento?.nombre || '', rifProveedor:proveedorDocumento?.rif || '' } : null }
       await registrarMovimiento({
         productoId: l.productoId, tipo: 'entrada', cantidad: l.cantidadUso,
         costoUnitario: compra.costoTotalUsd / l.cantidadUso,

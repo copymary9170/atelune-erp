@@ -467,7 +467,8 @@ function Kardex({ producto: p, onCerrar }) {
 function CompraForm({ productos, config, onCerrar }) {
   const proveedores = useLiveQuery(() => db.proveedores.orderBy('nombre').toArray(), [], [])
   const [c, setC] = useState({ fecha: hoy(), proveedorId: '', pagadoCon: '', referencia: '', delivery: null,
-    reparto: 'costo', monedaFactura: 'USD', monedaPago: '', tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
+    reparto: 'costo', monedaFactura: 'USD', monedaPago: '', tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null,
+    documentoExterno:{tipo:'',fecha:'',numeroControl:'',base:'',iva:''} })
   const [lineas, setLineas] = useState([{ productoId: '', cantidad: null, unidad: 'compra', costo: null }])
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
@@ -523,6 +524,17 @@ function CompraForm({ productos, config, onCerrar }) {
           opciones={proveedores.map((x) => ({ value: x.id, label: x.nombre }))} />
         <Campo label="Referencia" valor={c.referencia} onCambio={(v) => set('referencia', v)} placeholder="N.º de factura…" />
         <Selector label="Moneda de la factura" valor={c.monedaFactura} onCambio={v => set('monedaFactura', v)} opciones={monedas} />
+      </div>
+      <div className="subtabla"><h4>Documento recibido del proveedor</h4>
+        <p className="ayuda">Copia solo los datos que constan en el documento. Base e IVA no se infieren del costo de inventario.</p>
+        <div className="fila">
+          <Selector label="Tipo de documento" valor={c.documentoExterno.tipo} vacio="Sin clasificar" onCambio={tipo => set('documentoExterno',{...c.documentoExterno,tipo})}
+            opciones={[{value:'factura',label:'Factura externa'},{value:'nota_entrega',label:'Nota de entrega'},{value:'recibo',label:'Recibo'}]} />
+          {c.documentoExterno.tipo && <Campo label="Fecha del documento" tipo="date" valor={c.documentoExterno.fecha} onCambio={fecha => set('documentoExterno',{...c.documentoExterno,fecha})} />}
+          {c.documentoExterno.tipo === 'factura' && <Campo label="Número de control" valor={c.documentoExterno.numeroControl} onCambio={numeroControl => set('documentoExterno',{...c.documentoExterno,numeroControl})} />}
+          {c.documentoExterno.tipo === 'factura' && <Campo label={`Base según factura (${c.monedaFactura})`} tipo="number" valor={c.documentoExterno.base} onCambio={base => set('documentoExterno',{...c.documentoExterno,base})} />}
+          {c.documentoExterno.tipo === 'factura' && <Campo label={`IVA según factura (${c.monedaFactura})`} tipo="number" valor={c.documentoExterno.iva} onCambio={iva => set('documentoExterno',{...c.documentoExterno,iva})} />}
+        </div>
       </div>
       <div className="subtabla">
         <h4>Artículos comprados</h4>
