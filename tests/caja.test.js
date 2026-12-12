@@ -83,3 +83,12 @@ test('caja sin movimientos conserva el saldo físico inicial', () => {
   assert.deepEqual(calcularArqueo({ inicial: 12.5, contado: 12.5, resumen: r }),
     { esperado: 12.5, contado: 12.5, diferencia: 0 })
 })
+
+test('el arrastre desde un cierre incluye días intermedios una sola vez', () => {
+  const r = resumenMovimientosCaja(datos, { fecha, metodo:'Efectivo $', desde:'2026-11-15' })
+  assert.equal(r.entradas, 108)
+  assert.equal(r.salidas, 7)
+  const siguiente = resumenMovimientosCaja(datos, { fecha, metodo:'Efectivo $', desde:'2026-11-16' })
+  assert.equal(siguiente.entradas, 8)
+  assert.equal(siguiente.salidas, 4)
+})

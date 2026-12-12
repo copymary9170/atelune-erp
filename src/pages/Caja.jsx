@@ -1,8 +1,11 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, guardarArqueoCaja } from '../db.js'
 import { useConfig, Campo, Selector } from '../components/ui.jsx'
 import { metodosEfectivo, resumenMovimientosCaja, calcularArqueo } from '../lib/caja.js'
+import { libroTesoreria } from '../lib/tesoreria.js'
+import { monedaMetodoPago } from '../lib/pagos.js'
 import { hoy, usd, bs, fecha as formatoFecha } from '../lib/format.js'
 
 const dinero = (monto, moneda) => moneda === 'Bs' ? bs(monto) : usd(monto)
@@ -15,6 +18,7 @@ export default function Caja() {
   const [inicial, setInicial] = useState(null)
   const [contado, setContado] = useState(null)
   const [nota, setNota] = useState('')
+  const [responsable, setResponsable] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const [error, setError] = useState('')
   const pedidos = useLiveQuery(() => db.pedidos.toArray(), [], [])
@@ -22,19 +26,22 @@ export default function Caja() {
   const movimientos = useLiveQuery(() => db.movimientos.toArray(), [], [])
   const cierres = useLiveQuery(() => db.cajaArqueos.orderBy('fecha').reverse().toArray(), [], [])
   const metodo = metodos.includes(elegido) ? elegido : metodos[0]
+  const previo = cierres?.filter(c => c.fecha < dia && c.metodo === metodo).sort((a,b) => b.fecha.localeCompare(a.fecha))[0]
+  const posterior = cierres?.find(c => c.fecha > dia && c.metodo === metodo)
   const cargando = !pedidos || !gastos || !movimientos || !cierres
   let resumen = null
   let resultado = null
   let fallo = ''
   if (!cargando && metodo) {
     try {
-      resumen = resumenMovimientosCaja({ pedidos, gastos, movimientos }, { fecha: dia, metodo })
+      resumen = resumenMovimientosCaja({ pedidos, gastos, movimientos }, { fecha: dia, metodo, desde:previo?.fecha })
       if (inicial != null && contado != null) resultado = calcularArqueo({ inicial, contado, resumen })
     } catch (e) {
       fallo = e.message
     }
   }
   const cierreAnterior = cierres?.find(c => c.fecha === dia && c.metodo === metodo)
+  const aperturaOrigen = previo && Number(inicial) === Number(previo.contado) ? { id:previo.id, fecha:previo.fecha } : null
   const faltantes = resumen?.pendientes || []
 
   async function cerrar() {
@@ -43,7 +50,7 @@ export default function Caja() {
     setOcupado(true)
     setError('')
     try {
-      await guardarArqueoCaja({ fecha: dia, metodo, inicial, contado, nota })
+      await guardarArqueoCaja({ fecha: dia, metodo, inicial, contado, nota, responsable, aperturaOrigen })
       setContado(null)
       setNota('')
     } catch (e) {
@@ -69,10 +76,11 @@ export default function Caja() {
           <Selector label="Caja / método" valor={metodo || ''} onCambio={v => { setElegido(v); setError('') }}
             opciones={metodos.map(x => ({ value: x, label: x }))} />
           <Campo label={'Saldo inicial (' + (resumen?.moneda || '$ / Bs') + ')'} tipo="number" valor={inicial}
-            onCambio={setInicial} ayuda="Anota el efectivo físico disponible al empezar el día. No se calcula automáticamente." />
+            onCambio={setInicial} ayuda="Efectivo físico disponible al empezar el día." />
           <Campo label={'Efectivo contado (' + (resumen?.moneda || '$ / Bs') + ')'} tipo="number" valor={contado}
             onCambio={setContado} ayuda="Escribe la suma física de billetes y monedas." />
         </div>
+        {previo && <p className="ayuda">Último cierre de {metodo}: {formatoFecha(previo.fecha)} · contado {dinero(previo.contado, previo.moneda)}. Se incluyen los movimientos desde ese cierre hasta la fecha seleccionada. <button type="button" className="sec mini" onClick={() => setInicial(previo.contado)}>Usar como apertura</button> {inicial != null && !aperturaOrigen && <span className="pendiente">La apertura difiere del último cierre; explica la diferencia en la nota.</span>}</p>}
         <p className="ayuda">No se mezclan dólares y bolívares. Los registros guardados originalmente en USD y pagados en efectivo Bs requieren la tasa indicada en cada operación.</p>
         {cargando && <p className="muted">Cargando los documentos...</p>}
         {resumen && <>
@@ -100,26 +108,42 @@ export default function Caja() {
             </table>
           </div>
           <Campo label="Nota del arqueo (opcional)" valor={nota} onCambio={setNota} placeholder="Observaciones o diferencias de caja" />
+          <Campo label="Responsable del cierre" valor={responsable} onCambio={setResponsable} placeholder="Nombre de quien cuenta el efectivo" />
           {cierreAnterior && <p className="pendiente">Ya existe un cierre de este día y método. Este cálculo muestra los registros actuales; el cierre histórico se conserva sin sobrescribirlo.</p>}
+          {posterior && <p className="pendiente">Existe un cierre posterior. Los cierres se registran en orden cronológico.</p>}
           {(error || fallo) && <p className="pendiente" role="alert">{error || fallo}</p>}
-          <button disabled={ocupado || !!cierreAnterior || !resultado || !!faltantes.length} onClick={cerrar}>
+          <button disabled={ocupado || !!cierreAnterior || !!posterior || !resultado || !!faltantes.length || !responsable.trim() || (!!previo && !aperturaOrigen && !nota.trim())} onClick={cerrar}>
             {ocupado ? 'Guardando…' : 'Registrar cierre de caja'}
           </button>
         </>}
       </div>
       <div className="tarjeta tabla-scroll">
+        <h2>Otros medios de pago del día</h2>
+        <p className="ayuda">Resumen de los cobros y salidas ya registrados. Para cotejarlos con el banco usa <Link to="/tesoreria">Tesorería y conciliación</Link>; este arqueo físico solo cierra efectivo.</p>
+        <table><thead><tr><th>Método</th><th className="num">Entradas</th><th className="num">Salidas</th><th>Pendientes</th></tr></thead><tbody>
+          {(config.metodosPago || []).map(m => m.nombre).filter(m => monedaMetodoPago(m) && !metodos.includes(m)).map(m => {
+            const libro = pedidos && gastos && movimientos ? libroTesoreria({ pedidos, gastos, movimientos, conversiones:config.conversionesDinero || [] }, m, dia) : null
+            const eventos = libro?.eventos.filter(e => e.fecha === dia) || []
+            const moneda = monedaMetodoPago(m)
+            return <tr key={m}><td>{m}</td><td className="num">{dinero(eventos.filter(e => e.delta > 0).reduce((s,e) => s + e.delta,0), moneda)}</td>
+              <td className="num">{dinero(-eventos.filter(e => e.delta < 0).reduce((s,e) => s + e.delta,0), moneda)}</td>
+              <td>{libro?.pendientes.filter(e => e.fecha === dia).length || '—'}</td></tr>
+          })}
+        </tbody></table>
+      </div>
+      <div className="tarjeta tabla-scroll">
         <h2>Historial de arqueos</h2>
         <table>
-          <thead><tr><th>Fecha</th><th>Cuenta</th><th className="num">Inicial</th><th className="num">Esperado</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Nota</th></tr></thead>
+          <thead><tr><th>Fecha</th><th>Cuenta</th><th>Responsable</th><th className="num">Inicial</th><th className="num">Esperado</th><th className="num">Contado</th><th className="num">Diferencia</th><th>Nota</th></tr></thead>
           <tbody>
             {(cierres || []).map(c => <tr key={c.id}>
-              <td>{formatoFecha(c.fecha)}</td><td>{c.metodo}</td>
+              <td>{formatoFecha(c.fecha)}</td><td>{c.metodo}</td><td>{c.responsable || 'Cierre anterior'}</td>
               <td className="num">{dinero(c.inicial,c.moneda)}</td>
               <td className="num">{dinero(c.esperado,c.moneda)}</td>
               <td className="num">{dinero(c.contado,c.moneda)}</td>
               <td className="num">{dinero(c.diferencia,c.moneda)}</td><td>{c.nota || '—'}</td>
             </tr>)}
-            {!cierres?.length && <tr><td colSpan={7} className="vacio">Todavía no hay cierres registrados.</td></tr>}
+            {!cierres?.length && <tr><td colSpan={8} className="vacio">Todavía no hay cierres registrados.</td></tr>}
           </tbody>
         </table>
       </div>

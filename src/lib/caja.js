@@ -11,11 +11,12 @@ export function monedaEfectivo(metodo) {
 export function metodosEfectivo(config) {
   return [...new Set((config?.metodosPago || []).map(x => x.nombre).filter(x => monedaEfectivo(x)))]
 }
-export function resumenMovimientosCaja({ pedidos = [], gastos = [], movimientos = [] }, { fecha, metodo }) {
+export function resumenMovimientosCaja({ pedidos = [], gastos = [], movimientos = [] }, { fecha, metodo, desde = null }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) throw new Error('Fecha inválida.')
   const moneda = monedaEfectivo(metodo)
   if (!moneda) throw new Error('El método no identifica una moneda de efectivo.')
   const registros = []
+  const enPeriodo = dia => dia <= fecha && (desde ? dia > desde : dia === fecha)
   const convertir = (monto, operacion, origen, id, signo, detalle) => {
     const usd = Number(monto)
     if (monto == null || monto === '' || !Number.isFinite(usd) || usd < 0) {
@@ -35,21 +36,21 @@ export function resumenMovimientosCaja({ pedidos = [], gastos = [], movimientos 
     registros.push({ origen, id, detalle, estado: 'ok', signo, importe: Number(importe) })
   }
   for (const p of pedidos) for (const [indice, a] of (p.abonos || []).entries()) {
-    if (a.anulado || a.fecha !== fecha || a.metodo !== metodo) continue
+    if (a.anulado || !enPeriodo(a.fecha) || a.metodo !== metodo) continue
     convertir(a.reembolsoReventa ? -a.monto : a.monto,
       a.reembolsoReventa ? { ...a, montoBs: a.montoBs == null ? null : -a.montoBs } : a,
       a.reembolsoReventa ? 'reembolso' : 'pago', String(p.id) + ':' + indice,
       a.reembolsoReventa ? -1 : 1, (a.reembolsoReventa ? 'Reembolso ' : 'Abono ') + (p.numero ?? p.id))
   }
   for (const g of gastos) {
-    if (g.fecha !== fecha || g.pagadoCon !== metodo || g.pagadoCon === 'credito') continue
+    if (!enPeriodo(g.fecha) || g.pagadoCon !== metodo || g.pagadoCon === 'credito') continue
     if (g.tipo === 'aporte') convertir(g.monto, g, 'gasto', g.id, 1, 'Aporte de capital')
     else if (['gasto', 'pago_proveedor', 'pago_mano_obra', 'reparto', 'retiro'].includes(g.tipo)) {
       convertir(g.monto, g, 'gasto', g.id, -1, g.descripcion || g.tipo)
     }
   }
   for (const m of movimientos) {
-    if (m.fecha !== fecha || m.pagadoCon !== metodo || m.tipo !== 'entrada') continue
+    if (!enPeriodo(m.fecha) || m.pagadoCon !== metodo || m.tipo !== 'entrada') continue
     // Compras: cada movimiento contiene el costo total de su renglón,
     // incluyendo el delivery ya distribuido. No volver a sumar el delivery.
     const costo = valido(m.cantidad) && valido(m.costoUnitario) ? Number(m.cantidad) * Number(m.costoUnitario) : null

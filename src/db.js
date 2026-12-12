@@ -644,10 +644,16 @@ export async function guardarArqueoCaja(entrada) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) throw new Error('Fecha inválida.')
     const existente = await db.cajaArqueos.where('[fecha+metodo]').equals([fecha, metodo]).first()
     if (existente) throw new Error('Ya existe un arqueo para esta fecha y método.')
+    if (!String(entrada.responsable || '').trim()) throw new Error('Indica quién realizó el cierre.')
+    const previos = await db.cajaArqueos.where('metodo').equals(metodo).toArray()
+    if (previos.some(c => c.fecha > fecha)) throw new Error('Existe un cierre posterior. Registra los días en orden cronológico.')
+    const previo = previos.filter(c => c.fecha < fecha).sort((a,b) => b.fecha.localeCompare(a.fecha))[0]
+    if (previo && Math.abs(Number(entrada.inicial) - Number(previo.contado)) > .005 && !String(entrada.nota || '').trim())
+      throw new Error('Explica en la nota por qué la apertura difiere del último cierre.')
     const [pedidos, gastos, movimientos] = await Promise.all([
       db.pedidos.toArray(), db.gastos.toArray(), db.movimientos.toArray(),
     ])
-    const resumen = resumenMovimientosCaja({ pedidos, gastos, movimientos }, { fecha, metodo })
+    const resumen = resumenMovimientosCaja({ pedidos, gastos, movimientos }, { fecha, metodo, desde:previo?.fecha })
     const montos = calcularArqueo({ inicial: entrada.inicial, contado: entrada.contado, resumen })
     return db.cajaArqueos.add({
       fecha, metodo, moneda: resumen.moneda,
@@ -656,8 +662,47 @@ export async function guardarArqueoCaja(entrada) {
       entradas: resumen.entradas, salidas: resumen.salidas,
       registros: structuredClone(resumen.registros),
       nota: String(entrada.nota || '').trim().slice(0, 500),
+      responsable: String(entrada.responsable).trim().slice(0, 100),
+      aperturaOrigen: previo && Math.abs(Number(entrada.inicial) - Number(previo.contado)) <= .005
+        ? { id:previo.id, fecha:previo.fecha } : null,
       cerradoEn: new Date().toISOString(),
     })
+  })
+}
+
+// Venta de mostrador de una plantilla existente. El cobro se registra después
+// mediante el flujo común de pedidos, con su tasa y medio de pago congelados.
+export async function crearVentaRapidaServicio({ plantillaId, cantidad, precioVisto, cliente = '' }) {
+  return db.transaction('rw', db.plantillas, db.productos, db.movimientos, db.activos, db.config, db.pedidos, db.auditoria, async () => {
+    const plantilla = await db.plantillas.get(Number(plantillaId))
+    if (!plantilla) throw new Error('El servicio ya no está disponible.')
+    const datos = { productos: await db.productos.toArray(), activos: await db.activos.toArray(), config: await getConfig() }
+    const calculado = calcularCotizacionRapida(plantilla, Number(cantidad), datos)
+    if (!calculado.cotizacion) throw new Error(calculado.avisos.join(' '))
+    const cot = calculado.cotizacion
+    if (Math.abs(cot.calculo.total - Number(precioVisto)) > .005) throw new Error('El precio cambió. Revisa el nuevo total.')
+    const consumo = consumoPedido(cot.items, datos.config)
+    const ultimo = await db.pedidos.orderBy('numero').last()
+    const registradoEn = new Date().toISOString()
+    const fecha = fechaContable(registradoEn)
+    const resultado = calcularCotizacion(cot, datos)
+    const id = await db.pedidos.add({
+      numero:(ultimo?.numero ?? 0) + 1, fecha, fechaEntrega:fecha, estado:'entregado',
+      origen:'venta_rapida_servicio', cliente:String(cliente).trim(), contactoCliente:'', clienteId:null,
+      items:structuredClone(cot.items), precios:resultado.renglones.map(r => ({ precio:r.precio, precioUnitario:r.precioUnitario,
+        costo:r.costo, manoObra:r.manoObra, personaId:r.personaId })),
+      reparto:structuredClone(reglaGeneral(datos.config)), costoIncompleto:[],
+      costosUnitariosPresupuesto:Object.fromEntries(consumo.map(c => [c.productoId, datos.productos.find(p => p.id === c.productoId)?.costoPromedio ?? null])),
+      total:resultado.total, subtotal:resultado.subtotal, envio:resultado.envio, comision:resultado.comision,
+      iva:resultado.iva, costoTotal:resultado.costoTotal, ganancia:resultado.ganancia,
+      tasa:null, tasaDetalle:null, metodoPagoIdx:0, abonos:[], inventarioDescontado:true,
+      historial:[{ fecha:registradoEn, fechaContable:fecha, estado:'entregado' }], notas:'Venta rápida de servicio',
+    })
+    for (const c of consumo) await registrarMovimiento({ productoId:c.productoId, tipo:'salida', cantidad:c.cantidad,
+      fecha, registradoEn, referencia:codigoPedido((ultimo?.numero ?? 0) + 1), nota:'Consumo de venta rápida', pedidoId:id,
+      origen:'consumo_produccion' })
+    await anotarAuditoria({ tipo:'venta_rapida_servicio', referencia:id, nuevo:{ total:resultado.total, plantillaId, cantidad } })
+    return id
   })
 }
 
