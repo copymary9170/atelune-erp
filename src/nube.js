@@ -224,10 +224,18 @@ export async function reenviarCobroPendiente(pedidoId, base = db) {
   const resultado = error ? estadoErrorCobro(error.code) : 'nube'
   if (resultado === 'pendiente') return resultado
   if (!error && (!Number.isSafeInteger(versionConfirmada) || versionConfirmada <= pendiente.version)) return 'pendiente'
-  await base.transaction('rw', base.cobrosPendientes, async () => {
+  await base.transaction('rw', base.cobrosPendientes, base.auditoria, async () => {
     const actual = await base.cobrosPendientes.get(pedidoId)
     if (actual?.operacion !== pendiente.operacion) return
-    if (resultado === 'nube') await base.cobrosPendientes.delete(pedidoId)
+    if (resultado === 'nube') {
+      await base.cobrosPendientes.delete(pedidoId)
+      await base.auditoria.add({ registradoEn:new Date().toISOString(), actor:sesion.uid,
+        tipo:pendiente.tipo === 'anulacion' ? 'anulacion_cobro' : 'cobro', referencia:String(pedidoId),
+        anterior:pendiente.tipo === 'anulacion' ? { monto:pendiente.solicitud.anterior?.monto } : null,
+        nuevo:pendiente.tipo === 'cobro' ? { monto:pendiente.solicitud.abono?.monto,
+          metodo:pendiente.solicitud.abono?.metodo } : null,
+        motivo:pendiente.tipo === 'anulacion' ? pendiente.solicitud.motivo : '' })
+    }
     else await base.cobrosPendientes.update(pedidoId, { estado: resultado, codigoError: error.code,
       cambioEstadoEn: new Date().toISOString() })
   })

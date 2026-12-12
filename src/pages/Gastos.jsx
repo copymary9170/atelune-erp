@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, codigoPedido, guardarPagoFactura } from '../db.js'
+import { db, codigoPedido, guardarPagoFactura, anotarAuditoria } from '../db.js'
 import { facturasPorPagar } from '../lib/proveedores-facturas.js'
 import { Campo, Modal, Selector, SelectorPago, useConfig } from '../components/ui.jsx'
 import { CATEGORIAS_GASTO } from '../lib/contabilidad.js'
@@ -17,6 +17,8 @@ export const TIPOS_GASTO = {
   reparto: 'Reparto de utilidades',
   retiro: 'Retiro del dueño',
   aporte: 'Aporte de capital',
+  reintegro_proveedor: 'Reintegro por reclamo',
+  nota_credito_proveedor: 'Descuento por reclamo',
 }
 
 /** Deudas con proveedores: compras y gastos a crédito menos pagos. */
@@ -26,7 +28,7 @@ export function porPagarPorProveedor(movimientos, gastos) {
   for (const x of movimientos) if (x.tipo === 'entrada' && x.pagadoCon === 'credito') sumar(x.proveedorId, n(x.cantidad) * n(x.costoUnitario))
   for (const g of gastos) {
     if (g.tipo === 'gasto' && g.pagadoCon === 'credito') sumar(g.proveedorId, n(g.monto))
-    if (g.tipo === 'pago_proveedor') sumar(g.proveedorId, -n(g.monto))
+    if (['pago_proveedor','nota_credito_proveedor'].includes(g.tipo)) sumar(g.proveedorId, -n(g.monto))
   }
   return m
 }
@@ -62,8 +64,8 @@ export default function Gastos() {
 
       <div className="tarjeta tabla-scroll">
         <h2>Facturas de compras a crédito</h2>
-        <p className="ayuda">Las compras anteriores al seguimiento por factura se muestran individualmente. Los pagos antiguos sin factura asignada figuran en el saldo general del proveedor.</p>
-        <table><thead><tr><th>Proveedor</th><th>Factura</th><th>Vence</th><th className="num">Total</th><th className="num">Pagado</th><th className="num">Pendiente</th></tr></thead><tbody>
+        <p className="ayuda">Las compras anteriores al seguimiento por factura se muestran individualmente. Los pagos antiguos sin factura asignada figuran en el saldo general del proveedor. «Reconocido» incluye pagos y notas de crédito.</p>
+        <table><thead><tr><th>Proveedor</th><th>Factura</th><th>Vence</th><th className="num">Total</th><th className="num">Reconocido</th><th className="num">Pendiente</th></tr></thead><tbody>
           {facturas.filter(f => f.saldo > 0.004).map(f => <tr key={f.id}><td>{nombreProv(f.proveedorId)}</td><td>{f.referencia || 'Sin número'}{f.legado ? ' · compra anterior' : ''}</td><td>{f.vencimiento ? fecha(f.vencimiento) : 'Sin fecha'}</td><td className="num">{usd(f.total)}</td><td className="num">{usd(f.pagado)}</td><td className="num">{usd(f.saldo)}</td></tr>)}
           {!facturas.some(f => f.saldo > 0.004) && <tr><td colSpan={6} className="vacio">No hay facturas pendientes.</td></tr>}
         </tbody></table>
@@ -95,7 +97,8 @@ export default function Gastos() {
           <thead><tr><th>Fecha</th><th>Tipo</th><th>Detalle</th><th>Pago</th><th className="num">Monto</th></tr></thead>
           <tbody>
             {delMes.map((g) => (
-              <tr key={g.id} className="clic" onClick={() => setEditando(g)}>
+              <tr key={g.id} className={['reintegro_proveedor','nota_credito_proveedor'].includes(g.tipo) ? '' : 'clic'}
+                onClick={() => { if (!['reintegro_proveedor','nota_credito_proveedor'].includes(g.tipo)) setEditando(g) }}>
                 <td>{fecha(g.fecha)}</td>
                 <td><span className="etiqueta-tipo">{TIPOS_GASTO[g.tipo]}</span></td>
                 <td>{g.tipo === 'gasto' && <strong>{g.categoria}</strong>}{g.personaNombre && <strong>{g.personaNombre}</strong>} {g.descripcion}{g.proveedorId ? <div className="desglose">{nombreProv(g.proveedorId)}</div> : null}</td>
@@ -137,7 +140,7 @@ export function GastoForm({ inicial, config, proveedores, facturas = [], onCerra
       proveedorId: g.proveedorId ? Number(g.proveedorId) : null,
       personaId: aPersona ? Number(g.personaId) : null,
       personaNombre: aPersona ? persona?.nombre ?? '' : null,
-      pedidoId: aPersona && g.pedidoId ? Number(g.pedidoId) : null,
+      pedidoId: (aPersona || g.tipo === 'gasto') && g.pedidoId ? Number(g.pedidoId) : null,
     }
     if (datos.tipo !== 'gasto') delete datos.categoria
     setGuardando(true)
@@ -146,7 +149,12 @@ export function GastoForm({ inicial, config, proveedores, facturas = [], onCerra
       if (nuevo || g.monto !== inicial.monto || g.tasa !== inicial.tasa || g.pagadoCon !== inicial.pagadoCon)
         datos.montoBs = congelarConversion(g.monto, g.tasa, g.pagadoCon)
       if (datos.tipo === 'pago_proveedor' && datos.facturaId) await guardarPagoFactura(datos)
-      else await db.gastos.put(datos)
+      else await db.transaction('rw', db.gastos, db.auditoria, async () => {
+        const anterior = datos.id ? await db.gastos.get(datos.id) : null
+        const id = await db.gastos.put(datos)
+        await anotarAuditoria({tipo:'gasto_pago',referencia:id,anterior:anterior && {monto:anterior.monto,metodo:anterior.pagadoCon},
+          nuevo:{monto:datos.monto,metodo:datos.pagadoCon,tipo:datos.tipo}})
+      })
       onCerrar()
     } catch (error) {
       alert(error.message)
@@ -157,7 +165,9 @@ export function GastoForm({ inicial, config, proveedores, facturas = [], onCerra
   return (
     <Modal titulo={nuevo ? 'Registrar' : 'Editar registro'} onCerrar={onCerrar}>
       <div className="fila">
-        <Selector label="Tipo" valor={g.tipo} onCambio={(v) => set('tipo', v)} opciones={Object.entries(TIPOS_GASTO).map(([value, label]) => ({ value, label }))} />
+        <Selector label="Tipo" valor={g.tipo} onCambio={(v) => set('tipo', v)} opciones={Object.entries(TIPOS_GASTO)
+          .filter(([value]) => !['reintegro_proveedor','nota_credito_proveedor'].includes(value))
+          .map(([value, label]) => ({ value, label }))} />
         <Campo label="Fecha" tipo="date" valor={g.fecha} onCambio={(v) => set('fecha', v)} />
       </div>
       {g.tipo === 'gasto' && (
@@ -178,6 +188,8 @@ export function GastoForm({ inicial, config, proveedores, facturas = [], onCerra
             opciones={pedidos.map((p) => ({ value: p.id, label: codigoPedido(p.numero) + (p.cliente ? ' · ' + p.cliente : '') }))} />
         </div>
       )}
+      {g.tipo === 'gasto' && <Selector label="Pedido al que corresponde (opcional)" valor={g.pedidoId ?? ''} onCambio={v => set('pedidoId',v)}
+        vacio="Gasto general" opciones={pedidos.map(p => ({ value:p.id, label:codigoPedido(p.numero) + (p.cliente ? ' · ' + p.cliente : '') }))} />}
       <Campo label="Descripción" valor={g.descripcion} onCambio={(v) => set('descripcion', v)} placeholder="Ej.: recibo de noviembre, factura N.º…" />
       <div className="fila">
         <Campo label="Monto ($)" tipo="number" valor={g.monto} onCambio={(v) => set('monto', v)} autoFocus />
@@ -193,7 +205,9 @@ export function GastoForm({ inicial, config, proveedores, facturas = [], onCerra
       <div className="modal-pie">
         {!nuevo && (
           <button className="peligro" style={{ marginRight: 'auto' }}
-            onClick={async () => { if (confirm('¿Eliminar este registro?')) { await db.gastos.delete(g.id); onCerrar() } }}>Eliminar</button>
+            onClick={async () => { if (confirm('¿Eliminar este registro?')) { await db.transaction('rw', db.gastos, db.auditoria, async () => {
+              await db.gastos.delete(g.id); await anotarAuditoria({tipo:'eliminar_gasto_pago',referencia:g.id,anterior:{monto:g.monto,metodo:g.pagadoCon,tipo:g.tipo}})
+            }); onCerrar() } }}>Eliminar</button>
         )}
         <button className="sec" onClick={onCerrar}>Cancelar</button>
         <button onClick={guardar} disabled={guardando}>Guardar</button>

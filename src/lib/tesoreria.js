@@ -28,8 +28,9 @@ export function libroTesoreria({ pedidos = [], gastos = [], movimientos = [], co
   }
   for (const g of gastos) {
     if (g.pagadoCon !== metodo) continue
+    if (g.tipo === 'nota_credito_proveedor') continue
     const v = monto(g, Number(g.monto), 'Gasto', g.id)
-    if (v != null) agregar(g.fecha, 'gasto', g.id, g.tipo === 'aporte' ? v : -v, g.descripcion || g.tipo)
+    if (v != null) agregar(g.fecha, 'gasto', g.id, ['aporte','reintegro_proveedor'].includes(g.tipo) ? v : -v, g.descripcion || g.tipo)
   }
   for (const m of movimientos) {
     if (m.tipo !== 'entrada' || m.pagadoCon !== metodo) continue

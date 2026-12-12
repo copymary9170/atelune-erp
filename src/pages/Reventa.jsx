@@ -13,6 +13,7 @@ import { hoy, usd, bs, num } from '../lib/format.js'
 import TasaOperacion from '../components/TasaOperacion.jsx'
 import { TIPOS_TASA } from '../lib/tasas-multiples.js'
 import { resumenProductosReventa, textoComprobanteReventa } from '../lib/resumen-reventa.js'
+import { stockVentaNormal } from '../lib/control-inventario.js'
 
 export default function Reventa() {
   const config = useConfig()
@@ -138,7 +139,7 @@ export default function Reventa() {
     <div className="tarjeta"><h2>Artículos disponibles</h2><div className="tabla-scroll"><table>
       <thead><tr><th>Artículo</th><th className="num">Stock</th><th className="num">Costo por unidad</th><th className="num">Mínimo para cubrir costo</th><th className="num">Precio al detal</th><th className="num">Ganancia por unidad</th></tr></thead>
       <tbody>{productos.map(p => { const s = propuesta(p); return <tr key={p.id}>
-        <td>{p.nombre}</td><td className="num">{num(p.stock)} {p.unidadUso}</td>
+        <td>{p.nombre}</td><td className="num">{num(stockVentaNormal(p))} {p.unidadUso} aptas{Number(p.stock) > stockVentaNormal(p) && ` · ${num(Number(p.stock)-stockVentaNormal(p))} en revisión`}</td>
         <td className="num">{Number(p.costoPromedio) > 0 ? usd(p.costoPromedio) : 'Sin costo registrado'}</td>
         <td className="num">{Number(p.costoPromedio) > 0 ? usd(precioMinimoReventa(p.costoPromedio)) : '—'}</td>
         <td className="num">{s ? usd(s.precioUnitario) : 'Pendiente'}</td>

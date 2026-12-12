@@ -9,7 +9,7 @@ export function facturasPorPagar(movimientos, gastos) {
       fecha:m.fecha, vencimiento:m.compra?.vencimiento || null, total:0, pagado:0, legado:!m.compra?.facturaId })
     mapa.get(id).total += Number(m.cantidad) * Number(m.costoUnitario)
   }
-  for (const g of gastos) if (g.tipo === 'pago_proveedor' && g.facturaId && mapa.has(g.facturaId))
+  for (const g of gastos) if (['pago_proveedor','nota_credito_proveedor'].includes(g.tipo) && g.facturaId && mapa.has(g.facturaId))
     mapa.get(g.facturaId).pagado += Number(g.monto)
   return [...mapa.values()].map(f => ({ ...f, total:red(f.total), pagado:red(f.pagado), saldo:red(f.total - f.pagado) }))
 }

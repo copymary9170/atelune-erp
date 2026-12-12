@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, guardarSaldoInicialDinero, registrarConversionDinero, registrarConciliacionDinero, guardarCotizacionReposicion } from '../db.js'
+import { db, guardarSaldoInicialDinero, registrarConversionDinero, registrarConciliacionDinero, resolverConciliacionDinero, guardarCotizacionReposicion } from '../db.js'
 import { Campo, Selector, useConfig } from '../components/ui.jsx'
 import { libroTesoreria, calcularConversion, resumenReposicion, cajaComprometida } from '../lib/tesoreria.js'
 import { facturasPorPagar } from '../lib/proveedores-facturas.js'
 import { monedaMetodoPago } from '../lib/pagos.js'
 import { hoy, usd, bs, num } from '../lib/format.js'
+import { alertasMargenReposicion, agendaDinero } from '../lib/gestion-comercial.js'
 
 const mostrar = (valor, moneda) => moneda === 'Bs' ? bs(valor) : usd(valor)
 
@@ -24,6 +25,7 @@ export default function Tesoreria() {
   const [mensaje, setMensaje] = useState('')
   const [tasaEscenario, setTasaEscenario] = useState('')
   const [reserva, setReserva] = useState('0')
+  const [resolviendo, setResolviendo] = useState(null)
   const [ocupado, setOcupado] = useState(false)
   const datos = { pedidos, gastos, movimientos, conversiones:config.conversionesDinero || [] }
   const listos = !!(pedidos && gastos && movimientos && productos)
@@ -32,10 +34,12 @@ export default function Tesoreria() {
     Math.max(0, Number(r.producto.stockMinimo) + 1 - Number(r.producto.stock || 0))), 0)
   const sinPrecio = reposicion.filter(r => r.producto.stockMinimo != null &&
     Number(r.producto.stock) <= Number(r.producto.stockMinimo) && r.costoReposicion == null)
+  const alertasPrecio = alertasMargenReposicion(productos, movimientos, config.cotizacionesReposicion, config.margenReventaPct)
+  const agenda = agendaDinero(pedidos, movimientos, gastos)
   const deudaCompra = facturasPorPagar(movimientos, gastos).reduce((s,f) => s + Math.max(0,f.saldo), 0)
   const deudaGeneral = movimientos.filter(m => m.tipo === 'entrada' && m.pagadoCon === 'credito')
     .reduce((s,m) => s + Number(m.cantidad) * Number(m.costoUnitario), 0) -
-    gastos.filter(g => g.tipo === 'pago_proveedor').reduce((s,g) => s + Number(g.monto), 0)
+    gastos.filter(g => ['pago_proveedor','nota_credito_proveedor'].includes(g.tipo)).reduce((s,g) => s + Number(g.monto), 0)
   const deudaGasto = gastos.filter(g => g.tipo === 'gasto' && g.pagadoCon === 'credito').reduce((s,g) => s + Number(g.monto), 0)
   const deudaTotal = Math.max(0, deudaGeneral + deudaGasto)
   const saldos = listos ? metodos.filter(m => config.saldosInicialesDinero?.[m]).map(m => {
@@ -89,7 +93,13 @@ export default function Tesoreria() {
           const actual = libro && a.monto + libro.eventos.filter(e => e.fecha <= c.fecha).reduce((s,e) => s + e.delta,0)
           return <p key={c.id}>{c.fecha} · {c.metodo}: sistema {mostrar(c.esperado,c.moneda)}, real {mostrar(c.saldoReal,c.moneda)}, diferencia <strong className={c.diferencia ? 'pendiente' : ''}>{mostrar(c.diferencia,c.moneda)}</strong>
             {actual != null && Math.abs(actual - c.esperado) > .005 && <strong className="pendiente"> · El historial cambió después de conciliar; revisa este cierre</strong>}
-            {c.nota && ` · ${c.nota}`}</p> })}
+            {c.nota && ` · ${c.nota}`}{c.resolucion ? <span> · Revisada: {c.resolucion.motivo}{c.resolucion.referenciaCorreccion && ` · ${c.resolucion.referenciaCorreccion}`}</span> :
+              Math.abs(c.diferencia) > .005 && <button className="sec mini" onClick={() => setResolviendo({ id:c.id, motivo:'', referenciaCorreccion:'' })}>Investigar diferencia</button>}</p> })}
+        {resolviendo && <div className="subtabla"><h4>Documentar diferencia</h4>
+          <Campo label="Causa encontrada o investigación" valor={resolviendo.motivo} onCambio={motivo => setResolviendo(x => ({ ...x, motivo }))} />
+          <Campo label="Referencia del ajuste registrado, si corresponde" valor={resolviendo.referenciaCorreccion} onCambio={referenciaCorreccion => setResolviendo(x => ({ ...x, referenciaCorreccion }))} />
+          <button disabled={ocupado} onClick={() => ejecutar(async () => { await resolverConciliacionDinero(resolviendo); setResolviendo(null) }, 'Investigación documentada; el saldo no se ajustó automáticamente.')}>Guardar investigación</button>
+        </div>}
       </div>
     </div>
     <div className="tarjeta"><h2>Dinero libre después de compromisos</h2>
@@ -132,6 +142,17 @@ export default function Tesoreria() {
           <td>{r.cotizacion ? `Cotización ${r.cotizacion.fecha} · ${r.cotizacion.proveedor || 'sin proveedor'}` : r.ultimo ? `Última compra ${r.ultimo.fecha}` : 'Pendiente'}</td></tr>)}
       </tbody></table></div>
     </div>
+    <div className="tarjeta tabla-scroll"><h2>Precios por revisar</h2>
+      <p className="ayuda">Compara el precio automático por unidad de la venta al detal con el costo de reposición conocido. Una cotización reciente tiene prioridad sobre la última compra. Las promociones se revisan aparte.</p>
+      <table><thead><tr><th>Artículo</th><th className="num">Costo de reposición</th><th className="num">Precio automático</th><th className="num">Margen al reponer</th><th className="num">Precio para el margen</th></tr></thead><tbody>
+        {alertasPrecio.map(a => <tr key={a.producto.id}><td>{a.producto.nombre}</td><td className="num">{usd(a.costo)}</td><td className="num">{usd(a.precio)}</td><td className="num pendiente">{num(a.margenReal,1)} %</td><td className="num">{usd(a.minimo)} ({num(a.margenObjetivo,1)} %)</td></tr>)}
+        {!alertasPrecio.length && <tr><td colSpan={5}>Sin precios bajo el margen con las referencias disponibles.</td></tr>}
+      </tbody></table>
+    </div>
+    <div className="tarjeta tabla-scroll"><h2>Agenda de dinero</h2><table><thead><tr><th>Fecha prevista</th><th>Movimiento</th><th>Referencia</th><th className="num">USD pendientes</th></tr></thead><tbody>
+      {agenda.map(e => <tr key={`${e.tipo}-${e.id}`}><td>{e.fecha || 'Sin fecha'}</td><td>{e.tipo === 'cobro' ? 'Cobrar' : 'Pagar'}</td><td>{e.descripcion}</td><td className="num">{usd(e.importe)}</td></tr>)}
+      {!agenda.length && <tr><td colSpan={4}>Sin cobros ni pagos pendientes.</td></tr>}
+    </tbody></table></div>
     {mensaje && <p role="status" className="tarjeta">{mensaje}</p>}
   </>
 }

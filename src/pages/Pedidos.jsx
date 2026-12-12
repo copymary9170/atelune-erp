@@ -92,6 +92,7 @@ export function PedidoDetalle() {
   const p = useLiveQuery(() => db.pedidos.get(Number(id)).then((x) => x ?? null), [id])
   const productos = useLiveQuery(() => db.productos.toArray(), [], [])
   const movimientosPedido = useLiveQuery(() => db.movimientos.where('pedidoId').equals(Number(id)).toArray(), [id])
+  const gastosPedido = useLiveQuery(() => db.gastos.filter(g => g.pedidoId === Number(id) && g.tipo === 'gasto').toArray(), [id], [])
   const cot = useLiveQuery(() => (p?.cotizacionId ? db.cotizaciones.get(p.cotizacionId) : undefined), [p?.cotizacionId])
   const config = useConfig()
   const [abonando, setAbonando] = useState(false)
@@ -149,6 +150,7 @@ export function PedidoDetalle() {
           <Selector label="Estado" valor={p.estado} onCambio={mover} opciones={Object.entries(ESTADOS_PEDIDO).map(([value, label]) => ({ value, label }))} />
           <Campo label="Fecha del pedido" tipo="date" valor={p.fecha} onCambio={(v) => actualizar({ fecha: v })} />
           <Campo label="Fecha de entrega" tipo="date" valor={p.fechaEntrega} onCambio={(v) => actualizar({ fechaEntrega: v })} />
+          <Campo label="Fecha acordada para pagar (opcional)" tipo="date" valor={p.fechaVencimientoCobro || ''} onCambio={v => actualizar({fechaVencimientoCobro:v})} />
         </div>
         <Campo label="Notas de producción" tipo="textarea" valor={p.notas} onCambio={(v) => actualizar({ notas: v })}
           placeholder="Colores, tipografía, archivos del cliente, enlace a la carpeta de diseño…" />
@@ -250,7 +252,7 @@ export function PedidoDetalle() {
       <FlujoProduccion pedido={p} />
       <TiemposProduccion pedido={p} />
       <ConsumoMateriales pedido={p} productos={productos} />
-      <FichaRentabilidad pedido={p} movimientos={movimientosPedido} />
+      <FichaRentabilidad pedido={p} movimientos={movimientosPedido} gastos={gastosPedido} />
 
       <RepartoPedido pedido={p} config={config} />
 

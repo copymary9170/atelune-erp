@@ -1,4 +1,12 @@
 export const UBICACION_BASE = 'Sin asignar'
+export const CALIDAD_REVISAR = 'Por revisar · deteriorado'
+export const CALIDAD_REBAJA = 'Recuperable · venta con descuento'
+export const UBICACIONES_CALIDAD = [CALIDAD_REVISAR, CALIDAD_REBAJA]
+
+export function stockVentaNormal(producto) {
+  const lugares = existenciasUbicadas(producto)
+  return Math.max(0, Number(producto.stock || 0) - UBICACIONES_CALIDAD.reduce((s,k) => s + Number(lugares[k] || 0),0))
+}
 
 export function reservasProducto(apartados, productoId, excluirId = null, factor = 1) {
   return (apartados || []).filter(a => a.estado === 'activo' && a.id !== excluirId)
@@ -21,7 +29,7 @@ export function proyectarUbicaciones(producto, movimiento) {
   else if (movimiento.tipo === 'salida' || movimiento.tipo === 'merma') {
     // Las operaciones automáticas consumen primero donde existe stock.
     let pendiente = cantidad
-    const orden = movimiento.ubicacionOrigen ? [origen] : [UBICACION_BASE, ...Object.keys(lugares).filter(k => k !== UBICACION_BASE)]
+    const orden = movimiento.ubicacionOrigen ? [origen] : [UBICACION_BASE, ...Object.keys(lugares).filter(k => k !== UBICACION_BASE && !UBICACIONES_CALIDAD.includes(k))]
     for (const lugar of orden) {
       const tomar = Math.min(Math.max(0, lugares[lugar] || 0), pendiente)
       if (tomar > 0 || Object.hasOwn(lugares, lugar)) lugares[lugar] = (lugares[lugar] || 0) - tomar

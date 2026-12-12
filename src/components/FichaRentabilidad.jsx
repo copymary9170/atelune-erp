@@ -3,13 +3,15 @@ import { tiempoLegible } from '../lib/tiempos.js'
 import { usd } from '../lib/format.js'
 import { resumenMateriales } from '../lib/merma.js'
 import { utilidadContablePedido } from '../lib/contabilidad.js'
+import { resultadoObservadoPedido } from '../lib/gestion-comercial.js'
 
 const monto = v => v == null ? 'Sin datos' : usd(v)
 
-export default function FichaRentabilidad({ pedido, movimientos }) {
+export default function FichaRentabilidad({ pedido, movimientos, gastos = [] }) {
   const r = fichaRentabilidad(pedido)
   const m = resumenMateriales(pedido)
   const contable = utilidadContablePedido(pedido, movimientos)
+  const observado = resultadoObservadoPedido(pedido, movimientos, gastos)
   return <section className="tarjeta">
     <h2>Ficha de rentabilidad del pedido</h2>
     <p className="muted">Comparación entre el presupuesto guardado al crear el pedido y la mano de obra registrada. No se modifican ventas, caja, inventario, reparto ni contabilidad. Los materiales, máquinas, merma y costos fijos siguen siendo presupuestados.</p>
@@ -32,6 +34,11 @@ export default function FichaRentabilidad({ pedido, movimientos }) {
       {contable.variacionPromedio == null && !contable.sinConsumo && <p className="ayuda">No se conservó un costo unitario de referencia para todos los materiales consumidos.</p>}
       <p className="ayuda">La diferencia también puede incluir recargos, envío y partidas presupuestadas que no figuran como costo de ventas.</p>
     </> : <p className="ayuda">Disponible después de registrar la entrega y cargar sus movimientos.</p>}
+    {observado && <div className="subtabla"><h3>Resultado con costos observados</h3>
+      <p>Ingresos {usd(observado.ingresos)} · material descontado {usd(observado.materiales)} · mano de obra registrada {usd(observado.manoObra)} · gastos vinculados {usd(observado.gastosVinculados)}.</p>
+      <p><strong>Utilidad observada: {usd(observado.utilidadObservada)}</strong>{!observado.completa && <span className="pendiente"> · incompleta</span>}.</p>
+      <p className="ayuda">{observado.avisos.join(' ')}</p>
+    </div>}
     <h3>Materiales observados · dato separado</h3>
     <p className="muted">Costo registrado de materiales útiles y desperdiciados: <strong>{usd(m.valorConocido)}</strong>. {m.costoIncompleto ? `${m.costoIncompleto} registro(s) sin costo.` : ''} {m.trabajosSinRegistros ? `${m.trabajosSinRegistros} trabajo(s) sin registro.` : ''} No se añade a la proyección ajustada para evitar duplicar los costos de materiales ya incluidos en el presupuesto. Los materiales observados no garantizan consumo completo.</p>
     <h3>Mano de obra · presupuesto frente a lo anotado</h3>

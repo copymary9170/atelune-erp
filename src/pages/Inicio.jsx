@@ -9,6 +9,7 @@ import { codigo, ESTADOS } from './Cotizaciones.jsx'
 import { n, saldoPedido, personas } from '../lib/calc.js'
 import { usd, num, fecha, hoy } from '../lib/format.js'
 import { facturasPorPagar } from '../lib/proveedores-facturas.js'
+import { alertasMargenReposicion, agendaDinero } from '../lib/gestion-comercial.js'
 
 function Icono({ d, tono = '' }) {
   return (
@@ -37,6 +38,8 @@ export default function Inicio() {
   const bajos = productos.filter(bajoStock)
   const facturasVencidas = facturasPorPagar(movimientos, gastos)
     .filter(f => f.saldo > .004 && f.vencimiento && f.vencimiento < hoy())
+  const margenesBajos = alertasMargenReposicion(productos, movimientos, config.cotizacionesReposicion, config.margenReventaPct)
+  const agenda = agendaDinero(pedidos, movimientos, gastos)
 
   const activosPed = pedidos.filter((p) => !['entregado', 'cancelado'].includes(p.estado))
     .sort((a, b) => (a.fechaEntrega || '9999') < (b.fechaEntrega || '9999') ? -1 : 1)
@@ -69,7 +72,17 @@ export default function Inicio() {
           <li><Link to="/gastos">{facturasVencidas.length} factura(s) de proveedor vencida(s)</Link>{facturasVencidas.length > 0 && ` · ${usd(facturasVencidas.reduce((s,f) => s + f.saldo,0))}`}.</li>
           <li><Link to="/inventario">{bajos.length} artículo(s) bajo mínimo</Link>.</li>
           <li><Link to="/tesoreria">Conciliar saldos y revisar dinero libre para reposición</Link>.</li>
+          <li><Link to="/tesoreria">{margenesBajos.length} precio(s) de reventa bajo el margen objetivo al costo de reposición</Link>.</li>
         </ul>
+      </div>
+      <div className="tarjeta"><div className="encabezado"><h2>Próximos cobros y pagos</h2><Link to="/tesoreria">Ver tesorería →</Link></div>
+        <p className="ayuda">Los cobros aparecen con la fecha acordada en el pedido. Los saldos sin fecha se muestran aparte; los importes pendientes no son efectivo.</p>
+        <table><tbody>{agenda.filter(e => e.fecha).slice(0,8).map(e => <tr key={`${e.tipo}-${e.id}`}>
+          <td className={e.fecha < hoy() ? 'pendiente' : ''}>{fecha(e.fecha)}</td><td>{e.tipo === 'cobro' ? 'Cobrar' : 'Pagar'}</td>
+          <td>{e.descripcion}</td><td className="num">{usd(e.importe)}</td></tr>)}
+          {!agenda.some(e => e.fecha) && <tr><td colSpan={4}>Sin vencimientos fechados.</td></tr>}
+        </tbody></table>
+        {agenda.some(e => !e.fecha) && <p className="pendiente">{agenda.filter(e => !e.fecha).length} saldo(s) sin fecha prevista; revisa los pedidos o facturas.</p>}
       </div>
 
       <div className="grid g4">

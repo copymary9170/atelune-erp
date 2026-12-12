@@ -174,7 +174,7 @@ export function generarAsientos(datos, hasta = new Date()) {
     if (m.tipo === 'entrada') {
       const valor = n(m.cantidad) * n(m.costoUnitario)
       // Devolución por pedido cancelado: revierte el costo de ventas.
-      const contra = m.pedidoId ? '5.1.01' : cuentaPago(m.pagadoCon)
+      const contra = m.origen === 'reposicion_merma' ? '5.1.02' : m.pedidoId ? '5.1.01' : cuentaPago(m.pagadoCon)
       push(asiento(m.fecha, (m.pedidoId ? 'Devolución a inventario: ' : 'Compra: ') + nombre + ref, origen, [
         { cuenta: '1.1.03', debe: valor },
         { cuenta: contra, haber: valor },
@@ -199,6 +199,13 @@ export function generarAsientos(datos, hasta = new Date()) {
   for (const g of gastos) {
     const origen = { tipo: 'gasto', id: g.id }
     const desc = g.descripcion ? ' · ' + g.descripcion : ''
+    if (g.tipo === 'reintegro_proveedor' || g.tipo === 'nota_credito_proveedor') {
+      push(asiento(g.fecha, 'Recuperación de merma' + desc, origen, [
+        { cuenta:g.tipo === 'nota_credito_proveedor' ? '2.1.01' : cuentaDisponible(g.pagadoCon), debe:g.monto },
+        { cuenta:'5.1.02', haber:g.monto },
+      ]))
+      continue
+    }
     if (g.tipo === 'pago_proveedor') {
       push(asiento(g.fecha, 'Pago a proveedor' + (g.proveedorNombre ? ' ' + g.proveedorNombre : '') + desc, origen, [
         { cuenta: '2.1.01', debe: g.monto },
