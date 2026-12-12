@@ -45,10 +45,10 @@ const MENU = [
   { to: '/activos', icono: 'M6 9V3h12v6M6 17H4v-6h16v6h-2M7 14h10v7H7z', label: 'Activos y máquinas' },
   { to: '/proveedores', icono: 'M2 6h11v10H2zM13 9h5l4 4v3h-9zM6.5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4M17.5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4', label: 'Proveedores' },
   { seccion: 'Finanzas' },
-  { to: '/gastos', icono: 'M3 6h18v12H3zM3 10h18M7 15h4', label: 'Gastos y pagos' },
+  { to: '/gastos', icono: 'M12 3v18M7 7h10M7 17h10M4 12h16', label: 'Gastos y pagos' },
   { to: '/caja', icono: 'M3 7h18v13H3zM3 7l3-3h15M7 12h10M7 16h6', label: 'Caja y arqueo' },
-  { to: '/tesoreria', icono: 'M3 6h18v12H3zM7 10h10M12 14l3 3 3-3', label: 'Tesorería y reposición' },
-  { to: '/cuentas-por-cobrar', icono: 'M3 6h18v12H3zM7 10h10M7 14h6', label: 'Cuentas por cobrar' },
+  { to: '/tesoreria', icono: 'M3 19h18M5 15l5-5 4 3 5-7M16 6h3v3', label: 'Tesorería y reposición' },
+  { to: '/cuentas-por-cobrar', icono: 'M4 4h16v16H4zM8 8h8M8 12h5M8 16h7', label: 'Cuentas por cobrar' },
   { to: '/reparto', icono: 'M12 3v9h9A9 9 0 1 1 12 3M15 3.5A9 9 0 0 1 20.5 9H15z', label: 'Reparto de utilidades' },
   { to: '/contabilidad', icono: 'M5 3h14v18H5zM9 7h6M9 11h6M9 15h3', label: 'Contabilidad' },
   { to: '/registro-documental', icono: 'M4 3h16v18H4zM8 8h8M8 12h8M8 16h5', label: 'Documentos de ventas y compras' },
@@ -153,18 +153,18 @@ function Interfaz() {
         </button>
         <Logo size={24} /> <strong>Atelune</strong>
       </div>
-      <nav className={'menu' + (abierto ? ' abierto' : '')} onClick={() => setAbierto(false)}>
+      <nav className={'menu' + (abierto ? ' abierto' : '')} onClick={e => { if (!e.target.closest('summary')) setAbierto(false) }}>
         <Marca />
-        {MENU.map((m) =>
-          m.seccion ? (
-            <div className="seccion" key={m.seccion}>{m.seccion}</div>
-          ) : (
-            <NavLink key={m.to} to={m.to} end={m.end}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={m.icono} /></svg>
-              {m.label}
-            </NavLink>
-          ),
-        )}
+        {MENU.map((m, i) => m.seccion && ['Finanzas', 'Ajustes'].includes(m.seccion) ? (
+          <details className="menu-grupo" key={m.seccion} defaultOpen={MENU.slice(i + 1, MENU.findIndex((x, j) => j > i && x.seccion) < 0 ? undefined : MENU.findIndex((x, j) => j > i && x.seccion)).some(x => x.to === pathname)}>
+            <summary>{m.seccion}</summary>
+            {MENU.slice(i + 1, MENU.findIndex((x, j) => j > i && x.seccion) < 0 ? undefined : MENU.findIndex((x, j) => j > i && x.seccion)).filter(x => x.to).map(x => (
+              <NavLink key={x.to} to={x.to} end={x.end}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={x.icono} /></svg>{x.label}</NavLink>
+            ))}
+          </details>
+        ) : m.seccion ? <div className="seccion" key={m.seccion}>{m.seccion}</div> : MENU.slice(0, i).some(x => ['Finanzas', 'Ajustes'].includes(x.seccion)) ? null : (
+          <NavLink key={m.to} to={m.to} end={m.end}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={m.icono} /></svg>{m.label}</NavLink>
+        ))}
 
         <div className="espaciador" />
         {nubeConfigurada && <IndicadorNube />}

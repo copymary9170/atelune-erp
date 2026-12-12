@@ -81,7 +81,7 @@ export default function Cotizaciones() {
                   </button></td>
                 </tr>
               ))}
-              {!lista.length && <tr><td colSpan={8} className="vacio">{cots.length ? 'Ninguna cotización coincide.' : 'Aún no hay cotizaciones.'}</td></tr>}
+              {!lista.length && <tr><td colSpan={8} className="vacio vacio-cotizacion">{cots.length ? 'Ninguna cotización coincide.' : <>Aún no hay cotizaciones.<br /><button className="sec mini" onClick={async () => navigate('/cotizaciones/' + (await nuevaCotizacion()))}>Crear la primera cotización</button></>}</td></tr>}
             </tbody>
           </table>
         </div>
