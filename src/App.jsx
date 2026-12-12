@@ -58,7 +58,7 @@ const MENU = [
   { to: '/configuracion', icono: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2', label: 'Configuración y respaldo' },
 ]
 
-const TABBAR = ['/', '/cotizaciones', '/pedidos', '/inventario']
+const TABBAR = ['/mostrador', '/pedidos', '/caja', '/clientes']
 
 export default function App() {
   const sesion = useSesion()
@@ -170,10 +170,10 @@ function Interfaz() {
         {nubeConfigurada && <IndicadorNube />}
       </nav>
       <nav className="tabbar" aria-label="Acceso rápido">
-        {MENU.filter((m) => TABBAR.includes(m.to)).map((m) => (
+        {TABBAR.map((ruta) => MENU.find(m => m.to === ruta)).map((m) => (
           <NavLink key={m.to} to={m.to} end={m.end}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={m.icono} /></svg>
-            {m.label.split(' ')[0]}
+            {m.to === '/mostrador' ? 'Vender' : m.to === '/caja' ? 'Caja' : m.label.split(' ')[0]}
           </NavLink>
         ))}
         <button onClick={() => setAbierto(true)} aria-label="Abrir menú completo">

@@ -44,17 +44,18 @@ export default function Configuracion() {
   const agregar = (k, nuevo) => setC((x) => ({ ...x, [k]: [...(x[k] || []), nuevo] }))
 
   async function guardar() {
+    if (!(Number(c.margenReventaPct ?? 40) > 0 && Number(c.margenReventaPct ?? 40) < 100)) return alert('El margen de reventa debe estar entre 0 y 100 %.')
     const errorRegla = c.reparto.destinos.every((d) => d.pct == null || d.pct === '') ? null : validarRegla(c.reparto)
     if (errorRegla) return alert('Regla de reparto: ' + errorRegla)
     if (c.personas.some((p) => !p.nombre?.trim())) return alert('Escribe el nombre de cada persona.')
     const campos = ['nombreNegocio','contacto','mermaPorDefecto','costoKwh','lema','ivaPct','vigenciaDias',
-      'condiciones','personas','reparto','costosFijos','pedidosEstimadosMes','lineas','metodosPago','perfilesTinta','categoriasGasto']
+      'condiciones','personas','reparto','costosFijos','pedidosEstimadosMes','lineas','margenReventaPct','metodosPago','perfilesTinta','categoriasGasto']
     await db.transaction('rw', db.config, db.auditoria, async () => {
       const actual = await db.config.get('general')
       const cambios = Object.fromEntries(campos.filter(k => Object.hasOwn(c,k)).map(k => [k,c[k]]))
       cambios.tarifaHora = c.personas[0]?.tarifaHora ?? null
       await db.config.put({ ...actual, ...cambios })
-      const sensibles = ['ivaPct','lineas','metodosPago']
+      const sensibles = ['ivaPct','lineas','margenReventaPct','metodosPago']
       const anterior = Object.fromEntries(sensibles.map(k => [k,actual[k]]))
       const nuevo = Object.fromEntries(sensibles.map(k => [k,cambios[k]]))
       if (JSON.stringify(anterior) !== JSON.stringify(nuevo))
@@ -217,6 +218,7 @@ export default function Configuracion() {
         <div className="tarjeta">
           <h2>Líneas de servicio y margen</h2>
           <p className="muted">El margen es el % del precio de venta que queda como ganancia.</p>
+          <Campo label="Margen de reventa de productos (%)" tipo="number" valor={c.margenReventaPct ?? 40} onCambio={v => set('margenReventaPct', v)} ayuda="Se aplica al costo promedio de Inventario, incluido el delivery." />
           {(c.lineas || []).map((l, i) => (
             <div className="fila" key={l.id}>
               <Campo valor={l.nombre} onCambio={(v) => setLista('lineas', i, 'nombre', v)} />

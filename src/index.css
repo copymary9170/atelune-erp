@@ -426,6 +426,17 @@ button:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
+@media (max-width: 600px) {
+  .reventa-articulos table, .reventa-articulos tbody, .reventa-articulos tr, .reventa-articulos td { display: block; width: 100%; }
+  .reventa-articulos thead { display: none; }
+  .reventa-articulos tr { border: 1px solid var(--linea); border-radius: var(--r-m); margin-bottom: 12px; padding: 10px; }
+  .reventa-articulos td { display: flex; justify-content: space-between; gap: 12px; text-align: right; border: 0; overflow-wrap: anywhere; }
+  .reventa-articulos td::before { content: attr(data-label); font-weight: 700; text-align: left; flex: 0 0 43%; }
+  .reventa-articulos td[colspan] { display: block; text-align: left; }
+  .reventa-articulos td[colspan]::before { display: none; }
+  .venta-cobrar { width: 100%; position: sticky; bottom: calc(80px + env(safe-area-inset-bottom, 0px)); z-index: 5; }
+}
+
 /* Agenda de producción: sólo vistas, ningún cambio al modelo de datos */
 .agenda-accion { text-align: left; cursor: pointer; width: 100%; font: inherit; color: inherit; }
 .agenda-accion:hover { border-color: var(--primario-borde); box-shadow: var(--sombra); }

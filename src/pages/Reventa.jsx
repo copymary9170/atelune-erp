@@ -20,7 +20,7 @@ export default function Reventa() {
   const productos = useLiveQuery(() => db.productos.orderBy('nombre').toArray(), [], [])
   const ventas = useLiveQuery(() => db.pedidos.filter(p => p.origen === 'reventa_directa').toArray(), [], [])
   const movimientos = useLiveQuery(() => db.movimientos.toArray(), [], [])
-  const [margen, setMargen] = useState(null)
+  const [buscar, setBuscar] = useState('')
   const nuevaLinea = () => ({ productoId: '', unidadVenta: 'uso', cantidad: null,
     promocion: false, cantidadPromo: 3, precioPromo: 1 })
   const [items, setItems] = useState([nuevaLinea()])
@@ -34,12 +34,10 @@ export default function Reventa() {
   const [devolucion, setDevolucion] = useState({ pedidoId:'', indice:'0', cantidad:'', recuperable:true, metodo:'', importeReembolsoBs:'' })
   const enviando = useRef(false)
   const [cobro, setCobro] = useState({ opcion: 'ahora', metodo: '', moneda: '' })
-  const margenActual = margen ?? config.margenReventaPct ?? 40
   const margenGuardado = config.margenReventaPct ?? 40
   const promociones = config.promocionesReventa || []
   const apartados = config.apartadosReventa || []
   const resumen = resumenProductosReventa(productos, ventas, movimientos, apartados)
-  const cambioPendiente = Number(margenActual) !== Number(margenGuardado)
   const propuesta = p => prepararVentaInventario(p, 1, 'uso', margenGuardado)
   let carrito = null, errorCarrito = ''
   try { carrito = calcularCarritoReventa(items, productos, margenGuardado, aplicarIva) }
@@ -57,14 +55,6 @@ export default function Reventa() {
   const firma = JSON.stringify({ items, venta, cobro, margenGuardado, carrito, monedaPago, apartadoId, apartados, aplicarIva })
   const vistaVigente = vistaPrevia === firma
   const ventaValida = !!carrito && Number(venta.tasa) > 0 && (cobro.opcion !== 'ahora' || !!cobroValido)
-
-  async function guardarMargen() {
-    if (!(Number(margenActual) > 0 && Number(margenActual) < 100)) return setMensaje('El margen debe estar entre 0 y 100 %.')
-    try {
-      await db.config.update('general', { margenReventaPct: Number(margenActual) })
-      setMensaje('Margen guardado. Los precios se calcularon nuevamente desde Inventario.')
-    } catch (error) { setMensaje(error.message) }
-  }
 
   async function guardarVenta() {
     if (enviando.current || ventaPorRevisar || !ventaValida || !vistaVigente) return
@@ -132,38 +122,9 @@ export default function Reventa() {
   return <>
     <div className="encabezado"><div><h1>Venta al detal</h1>
       <p>Las compras, proveedores, delivery y existencias se registran en <Link to="/inventario">Inventario</Link>. Puedes vender cualquiera de sus artículos, incluso papel bond usado también para impresión.</p></div></div>
-    <div className="tarjeta"><h2>Margen de reventa</h2>
-      <div className="fila"><Campo label="Margen sobre el precio de venta (%)" tipo="number" valor={margenActual} onCambio={setMargen} />
-        <div className="campo auto"><label>&nbsp;</label><button className="sec" onClick={guardarMargen}>Guardar margen</button></div></div>
-      {cambioPendiente && <p className="pendiente">Guarda el margen nuevo antes de usarlo en las ventas.</p>}
-      <p className="ayuda">El 40 % que elegiste se aplica al costo promedio de Inventario, incluido el delivery de las compras. Por cada $6 de costo, el precio es $10 y la ganancia $4.</p>
-    </div>
-    <div className="tarjeta"><h2>Artículos disponibles</h2><div className="tabla-scroll"><table>
-      <thead><tr><th>Artículo</th><th className="num">Stock</th><th className="num">Costo por unidad</th><th className="num">Mínimo para cubrir costo</th><th className="num">Precio al detal</th><th className="num">Ganancia por unidad</th></tr></thead>
-      <tbody>{productos.map(p => { const s = propuesta(p); return <tr key={p.id}>
-        <td>{p.nombre}</td><td className="num">{num(stockVentaNormal(p))} {p.unidadUso} aptas{Number(p.stock) > stockVentaNormal(p) && ` · ${num(Number(p.stock)-stockVentaNormal(p))} en revisión`}</td>
-        <td className="num">{Number(p.costoPromedio) > 0 ? usd(p.costoPromedio) : 'Sin costo registrado'}</td>
-        <td className="num">{Number(p.costoPromedio) > 0 ? usd(precioMinimoReventa(p.costoPromedio)) : '—'}</td>
-        <td className="num">{s ? usd(s.precioUnitario) : 'Pendiente'}</td>
-        <td className="num">{s ? usd(s.gananciaUnitario) : '—'}</td></tr> })}
-        {!productos.length && <tr><td colSpan={6}>Todavía no hay artículos. Registra la compra en Inventario.</td></tr>}</tbody></table></div>
-      <p className="ayuda">El mínimo cubre el costo promedio registrado en Inventario, incluido el delivery distribuido en la compra. Se redondea hacia arriba al centavo; vender al mínimo deja ganancia cercana a cero.</p>
-    </div>
-    <div className="tarjeta"><h2>Promociones guardadas</h2>
-      {promociones.map(p => <div className="fila" key={p.id}><p>{productos.find(x => x.id === p.productoId)?.nombre || 'Artículo eliminado'} · {p.cantidad} por {usd(p.precio)} ({p.unidadVenta === 'compra' ? 'paquete' : 'unidad'})</p>
-        <button className="peligro mini" onClick={() => ejecutar(() => borrarPromocionReventa(p.id), 'Promoción eliminada.')}>Eliminar</button></div>)}
-      {!promociones.length && <p>No hay promociones guardadas.</p>}
-    </div>
-    <div className="tarjeta"><h2>Apartados activos</h2>
-      <p className="ayuda">Las unidades apartadas siguen en Inventario y se descuentan al confirmar la venta.</p>
-      {apartados.filter(a => a.estado === 'activo').map(a => <div className="fila" key={a.id}>
-        <p>{a.cliente} · {a.fecha} · {a.items.map(it => `${it.cantidad} × ${productos.find(p => p.id === Number(it.productoId))?.nombre || 'Artículo'}`).join(', ')}</p>
-        <button className="sec mini" onClick={() => { setItems(a.items); setVenta(x => ({ ...x, cliente:a.cliente })); setApartadoId(a.id); setVistaPrevia(null) }}>Cargar para vender</button>
-        <button className="peligro mini" onClick={() => ejecutar(async () => { await liberarApartadoReventa(a.id); if (apartadoId === a.id) setApartadoId(null) }, 'Apartado liberado.')}>Liberar</button>
-      </div>)}
-      {!apartados.some(a => a.estado === 'activo') && <p>No hay apartados activos.</p>}
-    </div>
-    <div className="tarjeta"><h2>Registrar venta</h2>
+    <div className="tarjeta venta-mostrador"><h2>Vender artículos</h2>
+      <p className="ayuda">Busca un producto de Inventario, agrega la cantidad y revisa el cobro. Precio automático con margen de {num(margenGuardado)} % · <Link to="/configuracion">Cambiar margen en Configuración</Link>.</p>
+      <label className="campo">Buscar producto<input type="search" value={buscar} onChange={e => setBuscar(e.target.value)} placeholder="Nombre del artículo" /></label>
       <label className="campo"><span>Calcular IVA según cada artículo</span><input type="checkbox" checked={aplicarIva} onChange={e => setAplicarIva(e.target.checked)} /></label>
       {aplicarIva && <p className="ayuda">Clasifica cada artículo y su alícuota en Inventario antes de vender. El IVA se agrega al precio de venta.</p>}
       {items.map((item, i) => {
@@ -174,7 +135,7 @@ export default function Reventa() {
           <div className="fila">
             <Selector label="Artículo de Inventario" valor={item.productoId} vacio="Elegir artículo"
               onCambio={v => cambiarItem(i, { productoId: v, unidadVenta: 'uso' })}
-              opciones={productos.map(x => ({ value:x.id, label:`${x.nombre} · ${num(x.stock)} ${x.unidadUso} disponibles` }))} />
+              opciones={productos.filter(x => !buscar || x.nombre.toLocaleLowerCase().includes(buscar.toLocaleLowerCase()) || String(x.id) === String(item.productoId)).map(x => ({ value:x.id, label:`${x.nombre} · ${num(x.stock)} ${x.unidadUso} disponibles` }))} />
             {p && <Selector label="Vender por" valor={item.unidadVenta} onCambio={v => cambiarItem(i, { unidadVenta: v })}
               opciones={[{ value:'uso', label:p.unidadUso || 'unidad' },
                 ...(Number(p.factor) > 1 ? [{ value:'compra', label:p.unidadCompra || 'paquete' }] : [])]} />}
@@ -232,7 +193,7 @@ export default function Reventa() {
         {carrito.pierdeDinero && <strong className="pendiente"> · Hay artículos por debajo del costo</strong>}</p>}
       {cobro.opcion === 'ahora' && carrito && <p className={errorCobro ? 'pendiente' : 'ayuda'}>
         {errorCobro || `Se registrará el cobro completo de ${monedaPago === 'Bs' ? bs(cobroValido.importePago) : usd(cobroValido.importePago)} con ${cobro.metodo}.`}</p>}
-      {!vistaVigente && <button onClick={() => setVistaPrevia(firma)} disabled={ocupado || !!ventaPorRevisar || !ventaValida}>
+      {!vistaVigente && <button className="venta-cobrar" onClick={() => setVistaPrevia(firma)} disabled={ocupado || !!ventaPorRevisar || !ventaValida}>
         Revisar venta antes de registrar</button>}
       {vistaVigente && carrito && <section className="subtabla" aria-label="Vista previa de la venta">
         <h3>Vista previa · aún no se ha registrado</h3>
@@ -266,6 +227,31 @@ export default function Reventa() {
         setMensaje('')
       }}>Iniciar otra venta</button>}
       <p className="ayuda">La tasa elegida queda guardada con la venta. Si eliges cobrar ahora, se usa también en ese cobro. En modo nube el cobro puede quedar pendiente de confirmación.</p>
+    </div>
+    <div className="tarjeta"><h2>Artículos disponibles</h2><div className="tabla-scroll reventa-articulos"><table>
+      <thead><tr><th>Artículo</th><th className="num">Stock</th><th className="num">Costo por unidad</th><th className="num">Mínimo para cubrir costo</th><th className="num">Precio al detal</th><th className="num">Ganancia por unidad</th></tr></thead>
+      <tbody>{productos.map(p => { const s = propuesta(p); return <tr key={p.id}>
+        <td data-label="Artículo">{p.nombre}</td><td data-label="Stock" className="num">{num(stockVentaNormal(p))} {p.unidadUso} aptas{Number(p.stock) > stockVentaNormal(p) && ` · ${num(Number(p.stock)-stockVentaNormal(p))} en revisión`}</td>
+        <td data-label="Costo" className="num">{Number(p.costoPromedio) > 0 ? usd(p.costoPromedio) : 'Sin costo registrado'}</td>
+        <td data-label="Mínimo" className="num">{Number(p.costoPromedio) > 0 ? usd(precioMinimoReventa(p.costoPromedio)) : '—'}</td>
+        <td data-label="Precio" className="num">{s ? usd(s.precioUnitario) : 'Pendiente'}</td>
+        <td data-label="Ganancia" className="num">{s ? usd(s.gananciaUnitario) : '—'}</td></tr> })}
+        {!productos.length && <tr><td colSpan={6}>Todavía no hay artículos. Registra la compra en Inventario.</td></tr>}</tbody></table></div>
+      <p className="ayuda">El mínimo cubre el costo promedio registrado en Inventario, incluido el delivery distribuido en la compra. Se redondea hacia arriba al centavo; vender al mínimo deja ganancia cercana a cero.</p>
+    </div>
+    <div className="tarjeta"><h2>Promociones guardadas</h2>
+      {promociones.map(p => <div className="fila" key={p.id}><p>{productos.find(x => x.id === p.productoId)?.nombre || 'Artículo eliminado'} · {p.cantidad} por {usd(p.precio)} ({p.unidadVenta === 'compra' ? 'paquete' : 'unidad'})</p>
+        <button className="peligro mini" onClick={() => ejecutar(() => borrarPromocionReventa(p.id), 'Promoción eliminada.')}>Eliminar</button></div>)}
+      {!promociones.length && <p>No hay promociones guardadas.</p>}
+    </div>
+    <div className="tarjeta"><h2>Apartados activos</h2>
+      <p className="ayuda">Las unidades apartadas siguen en Inventario y se descuentan al confirmar la venta.</p>
+      {apartados.filter(a => a.estado === 'activo').map(a => <div className="fila" key={a.id}>
+        <p>{a.cliente} · {a.fecha} · {a.items.map(it => `${it.cantidad} × ${productos.find(p => p.id === Number(it.productoId))?.nombre || 'Artículo'}`).join(', ')}</p>
+        <button className="sec mini" onClick={() => { setItems(a.items); setVenta(x => ({ ...x, cliente:a.cliente })); setApartadoId(a.id); setVistaPrevia(null) }}>Cargar para vender</button>
+        <button className="peligro mini" onClick={() => ejecutar(async () => { await liberarApartadoReventa(a.id); if (apartadoId === a.id) setApartadoId(null) }, 'Apartado liberado.')}>Liberar</button>
+      </div>)}
+      {!apartados.some(a => a.estado === 'activo') && <p>No hay apartados activos.</p>}
     </div>
     <div className="tarjeta"><h2>Ventas al detal registradas</h2><div className="tabla-scroll"><table>
       <thead><tr><th>Fecha</th><th>Artículos</th><th>Cliente</th><th className="num">Venta USD / Bs</th><th className="num">Ganancia estimada</th><th></th></tr></thead>
