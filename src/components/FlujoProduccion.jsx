@@ -1,7 +1,9 @@
 import { useState } from 'react'
-import { crearRuta, marcarEtapa, obtenerRuta, progresoRuta, RUTAS, ETAPAS } from '../lib/produccion.js'
+import { crearRuta, marcarEtapa, obtenerRuta, progresoRuta, sugerirRuta, RUTAS, ETAPAS } from '../lib/produccion.js'
+import { useConfig } from './ui.jsx'
 
 export default function FlujoProduccion({ pedido }) {
+  const config = useConfig()
   const [ocupado, setOcupado] = useState(false)
   const bloqueado = ocupado || ['cancelado', 'entregado'].includes(pedido.estado)
 
@@ -37,6 +39,8 @@ export default function FlujoProduccion({ pedido }) {
     <p className="muted">Elige el proceso para cada renglón y registra su avance. No cambia automáticamente el estado general, los costos ni el inventario.</p>
     {(pedido.items || []).map((item, indice) => {
       const ruta = obtenerRuta(pedido.produccionEtapas, indice)
+      const nombreLinea = (config.lineas || []).find(l => l.id === Number(item.lineaId))?.nombre
+      const sugerida = sugerirRuta(nombreLinea)
       const avance = progresoRuta(ruta)
       return <section key={indice} className="flujo-item">
         <div className="flujo-cabecera">
@@ -49,6 +53,9 @@ export default function FlujoProduccion({ pedido }) {
             {opciones.map(([id, def]) => <option key={id} value={id}>{def.nombre}</option>)}
           </select>
         </label>
+        {!ruta && sugerida && !bloqueado && <button type="button" className="sec mini" onClick={() => rutaNueva(indice,sugerida)}>
+          Usar ruta sugerida: {RUTAS[sugerida].nombre}
+        </button>}
         {ruta ? <>
           <div className="flujo-barra" role="progressbar" aria-valuenow={avance.porcentaje} aria-valuemin="0" aria-valuemax="100" aria-label={`Avance del trabajo ${indice + 1}`}><span style={{ width: `${avance.porcentaje}%` }} /></div>
           <div className="flujo-pasos">

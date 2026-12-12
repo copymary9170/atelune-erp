@@ -8,6 +8,7 @@ import { totalCostosFijos, fijosPorPedido, personas as listaPersonas, validarReg
 import { CATEGORIAS_GASTO } from '../lib/contabilidad.js'
 import { nubeConfigurada, supabase, useSesion, useEstadoNube, sincronizarAhora, metaActual, exportarRespaldoCobros } from '../nube.js'
 import { usd, fecha, hoy } from '../lib/format.js'
+import { agregarLineasComplementarias } from '../lib/produccion.js'
 
 export default function Configuracion() {
   const guardada = useConfig()
@@ -223,6 +224,8 @@ export default function Configuracion() {
             </div>
           ))}
           <button className="sec" onClick={() => agregar('lineas', { id: siguienteIdLinea, nombre: '', margenPct: null })}>+ Agregar línea</button>
+          <button className="sec" onClick={() => setC(x => ({...x,lineas:agregarLineasComplementarias(x.lineas)}))}>Añadir plastificado, encuadernación, anillado, escaneo y fotocopia</button>
+          <p className="ayuda">Revisa los márgenes y pulsa «Guardar cambios». Las líneas existentes conservan sus nombres y precios.</p>
         </div>
 
         <div className="tarjeta">
