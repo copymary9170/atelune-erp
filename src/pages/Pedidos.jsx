@@ -6,6 +6,7 @@ import { Campo, Selector, useConfig } from '../components/ui.jsx'
 import { codigo } from './Cotizaciones.jsx'
 import RepartoPedido from '../components/RepartoPedido.jsx'
 import FlujoProduccion from '../components/FlujoProduccion.jsx'
+import AprobacionArte from '../components/AprobacionArte.jsx'
 import TiemposProduccion from '../components/TiemposProduccion.jsx'
 import FichaRentabilidad from '../components/FichaRentabilidad.jsx'
 import AbonoForm from '../components/AbonoForm.jsx'
@@ -271,6 +272,7 @@ export function PedidoDetalle() {
       </div>
 
       <FlujoProduccion pedido={p} />
+      <AprobacionArte pedido={p} />
       <TiemposProduccion pedido={p} />
       <ConsumoMateriales pedido={p} productos={productos} />
       <FichaRentabilidad pedido={p} movimientos={movimientosPedido} gastos={gastosPedido} />
