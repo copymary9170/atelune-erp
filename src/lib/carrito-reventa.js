@@ -1,5 +1,6 @@
 import { prepararVentaInventario } from './venta-inventario.js'
 import { centavosMoneda } from './pagos.js'
+import { stockVentaNormal } from './control-inventario.js'
 
 const red = x => Math.round((x + Number.EPSILON) * 100) / 100
 // Redondear hacia arriba al centavo: el precio mínimo nunca queda bajo el costo.
@@ -17,7 +18,7 @@ export function calcularCarritoReventa(items, productos, margenPct) {
     vistos.add(id)
     const base = prepararVentaInventario(producto, item.cantidad, item.unidadVenta, margenPct)
     if (!base) throw new Error(`Revisa la cantidad, unidad, costo y margen de «${producto.nombre}».`)
-    if (base.unidadesUso > Number(producto.stock)) throw new Error(`No hay stock suficiente de «${producto.nombre}».`)
+    if (base.unidadesUso > stockVentaNormal(producto)) throw new Error(`No hay stock apto para venta suficiente de «${producto.nombre}».`)
     let venta = base.total
     let promocion = null
     if (item.promocion) {

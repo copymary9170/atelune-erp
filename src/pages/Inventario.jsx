@@ -1,8 +1,8 @@
 import EditorRecortes from '../components/EditorRecortes.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, registrarMovimiento, registrarCompra, registrarTrasladoInventario, registrarConteoInventario,
-  corregirMovimientoInventario, corregirCantidadMovimiento, TIPOS_PRODUCTO, UNIDADES } from '../db.js'
+import { db, anotarAuditoria, registrarMovimiento, registrarCompra, registrarTrasladoInventario, registrarConteoInventario,
+  corregirMovimientoInventario, corregirCantidadMovimiento, resolverReclamoMerma, clasificarDeterioro, TIPOS_PRODUCTO, UNIDADES } from '../db.js'
 import { Campo, Modal, Selector, SelectorPago, useConfig } from '../components/ui.jsx'
 import { n } from '../lib/calc.js'
 import { calcularCompra, centavosFactura, requiereMonedaPago } from '../lib/compras.js'
@@ -11,7 +11,7 @@ import { equivalenteBs, monedaMetodoPago } from '../lib/pagos.js'
 import { TIPOS_TASA } from '../lib/tasas-multiples.js'
 import TasaOperacion from '../components/TasaOperacion.jsx'
 import { usd, bs, num, fecha, hoy } from '../lib/format.js'
-import { reservasProducto, existenciasUbicadas, diagnosticarInventario, UBICACION_BASE } from '../lib/control-inventario.js'
+import { reservasProducto, existenciasUbicadas, diagnosticarInventario, UBICACION_BASE, CALIDAD_REVISAR, CALIDAD_REBAJA, stockVentaNormal } from '../lib/control-inventario.js'
 import { codigo39 } from '../lib/codigo-barras.js'
 
 const opcionesTipo = Object.entries(TIPOS_PRODUCTO).map(([value, label]) => ({ value, label }))
@@ -26,6 +26,7 @@ export default function Inventario() {
   const productos = useLiveQuery(() => db.productos.orderBy('nombre').toArray(), [], [])
   const config = useConfig()
   const [recortes, setRecortes] = useState(false)
+  const [clasificando, setClasificando] = useState(null)
   const [buscar, setBuscar] = useState('')
   const [scan, setScan] = useState('')
   const [tipo, setTipo] = useState('')
@@ -104,6 +105,7 @@ export default function Inventario() {
                   <td className="num">
                     {num(p.stock)} {p.unidadUso}{' '}
                     {bajoStock(p) && <span className="etiqueta-tipo bajo">bajo</span>}
+                    {stockVentaNormal(p) < Number(p.stock) && <div className="pendiente">{num(stockVentaNormal(p))} aptas para venta normal · {num(Number(p.stock)-stockVentaNormal(p))} separadas por deterioro</div>}
                     {(() => { const reservado = reservasProducto(config.apartadosReventa, p.id, null, n(p.factor) || 1)
                       return reservado > 0 && <div className="desglose">{num(reservado)} apartadas · {num(n(p.stock) - reservado)} libres</div> })()}
                     <div className="desglose">{Object.entries(existenciasUbicadas(p)).filter(([,q]) => q > 0).map(([l,q]) => `${l}: ${num(q)}`).join(' · ')}</div>
@@ -115,6 +117,7 @@ export default function Inventario() {
                       <button className="mini" onClick={() => setMoviendo({ producto: p, tipo: 'entrada' })}>Movimiento</button>
                       <button className="mini sec" onClick={() => setKardex(p)}>Kardex</button>
                       <button className="mini sec" onClick={() => setTrasladando(p)}>Trasladar</button>
+                      <button className="mini sec" onClick={() => setClasificando(p)}>Clasificar daño</button>
                       <button className="mini sec" onClick={() => setEditando(p)}>Editar</button>
                     </div>
                   </td>
@@ -136,6 +139,7 @@ export default function Inventario() {
       {costos && <HistorialCostos productos={productos} movimientos={movimientos} />}
 
       {recortes && <EditorRecortes productos={productos} onCerrar={() => setRecortes(false)} />}
+      {clasificando && <CalidadForm producto={clasificando} onCerrar={() => setClasificando(null)} />}
       {editando && <ProductoForm inicial={editando} lineas={lineas} onCerrar={() => setEditando(null)} />}
       {moviendo && <MovimientoForm {...moviendo} onCerrar={() => setMoviendo(null)} />}
       {comprando && <CompraForm productos={productos} config={config} onCerrar={() => setComprando(false)} />}
@@ -178,7 +182,12 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
       delete resto.stock
       delete resto.costoPromedio
       delete resto.existenciasPorUbicacion
-      await db.productos.update(p.id, resto)
+      await db.transaction('rw', db.productos, db.auditoria, async () => {
+        const anterior = await db.productos.get(p.id)
+        await db.productos.update(p.id, resto)
+        if (Number(anterior.precioVenta) !== Number(resto.precioVenta))
+          await anotarAuditoria({tipo:'precio_venta',referencia:p.id,anterior:anterior.precioVenta,nuevo:resto.precioVenta})
+      })
     }
     onCerrar()
   }
@@ -330,8 +339,37 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
   )
 }
 
+function CalidadForm({ producto:p, onCerrar }) {
+  const [origen, setOrigen] = useState(UBICACION_BASE)
+  const [destino, setDestino] = useState(CALIDAD_REVISAR)
+  const [cantidad, setCantidad] = useState('')
+  const [valorRecuperable, setValorRecuperable] = useState('')
+  const [motivo, setMotivo] = useState('')
+  const [fechaCalidad, setFechaCalidad] = useState(hoy())
+  const [guardando, setGuardando] = useState(false)
+  const ubicaciones = existenciasUbicadas(p)
+  const totalCosto = Number(cantidad || 0) * Number(p.costoPromedio || 0)
+  return <Modal titulo={`Clasificar deterioro · ${p.nombre}`} onCerrar={onCerrar}>
+    <p>Stock total: {num(p.stock)} {p.unidadUso}. Apto para venta normal: {num(stockVentaNormal(p))}. Clasificar solo mueve unidades entre ubicaciones; no crea ni elimina stock.</p>
+    <p className="ayuda">«Por revisar» y «Recuperable con descuento» quedan fuera de ventas automáticas. Cuando confirmes el estado y el precio, trasládalas a la ubicación normal; si no sirven, registra merma.</p>
+    <div className="fila"><Selector label="Desde" valor={origen} onCambio={setOrigen} opciones={Object.entries(ubicaciones).filter(([,q]) => Number(q)>0).map(([l]) => ({value:l,label:l}))} />
+      <Selector label="Clasificación" valor={destino} onCambio={setDestino} opciones={[{value:CALIDAD_REVISAR,label:CALIDAD_REVISAR},{value:CALIDAD_REBAJA,label:CALIDAD_REBAJA}]} /></div>
+    <div className="fila"><Campo label={`Cantidad (${p.unidadUso})`} tipo="number" valor={cantidad} onCambio={setCantidad} />
+      <Campo label="Valor recuperable estimado por unidad ($, opcional)" tipo="number" valor={valorRecuperable} onCambio={setValorRecuperable} />
+      <Campo label="Fecha" tipo="date" valor={fechaCalidad} onCambio={setFechaCalidad} /></div>
+    {Number(cantidad)>0 && valorRecuperable!=='' && <p>Costo registrado: {usd(totalCosto)} · Valor recuperable estimado: {usd(Number(cantidad)*Number(valorRecuperable))}. Diferencia potencial: {usd(Math.max(0,totalCosto-Number(cantidad)*Number(valorRecuperable)))}. Esta estimación no crea un asiento.</p>}
+    <Campo label="Motivo y defecto" valor={motivo} onCambio={setMotivo} placeholder="Borde manchado, tinta fallida…" />
+    <div className="modal-pie"><button className="sec" onClick={onCerrar}>Cancelar</button>
+      <button disabled={guardando} onClick={async () => { setGuardando(true); try {
+        await clasificarDeterioro({productoId:p.id, origen, destino, cantidad, valorRecuperable, fecha:fechaCalidad, motivo}); onCerrar()
+      } catch(e) { alert(e.message); setGuardando(false) } }}>Guardar clasificación</button></div>
+  </Modal>
+}
+
 function Kardex({ producto: p, onCerrar }) {
   const movs = useLiveQuery(() => db.movimientos.where('productoId').equals(p.id).reverse().sortBy('fecha'), [p.id], [])
+  const config = useConfig()
+  const [reclamo, setReclamo] = useState(null)
   const [corrigiendo, setCorrigiendo] = useState(null)
   const [motivo, setMotivo] = useState('')
   const [cantidadCorrecta, setCantidadCorrecta] = useState(null)
@@ -376,6 +414,9 @@ function Kardex({ producto: p, onCerrar }) {
                   {m.tipo === 'traslado' && <div className="desglose">{m.ubicacionOrigen} → {m.ubicacionDestino}</div>}
                   {m.tipo === 'merma' && <div className="desglose">{m.loteCompraId ? `Compra #${m.loteCompraId} · costo original ${usd(m.costoLoteUnitario)}/unidad · ` : 'Compra no identificada · '}
                     {m.causaMerma || 'Causa no indicada'} · reclamo: {m.reclamoEstado || 'sin reclamo'} · pérdida contable {usd(Number(m.cantidad) * Number(m.costoUnitario))}</div>}
+                  {m.reclamoResolucion && <div className="desglose">Resuelto {m.reclamoResolucion.fecha}: {m.reclamoResolucion.resultado} · {m.reclamoResolucion.cantidad ? `${num(m.reclamoResolucion.cantidad)} ${p.unidadUso}` : usd(m.reclamoResolucion.monto)}</div>}
+                  {m.tipo === 'merma' && ['pendiente','aceptado'].includes(m.reclamoEstado) && !m.reclamoResolucion &&
+                    <button className="sec mini" onClick={() => setReclamo({ movimientoId:m.id, resultado:'reposicion', cantidad:m.cantidad, monto:'', metodo:'', montoBs:'', fecha:hoy(), referencia:'' })}>Resolver reclamo</button>}
                   {m.correccionDe && <div className="desglose">Corrige movimiento #{m.correccionDe}</div>}
                   {m.correccionCantidad && <div className="desglose">Cantidad rectificada a {num(m.correccionCantidad.nueva)} el {m.correccionCantidad.fecha}: {m.correccionCantidad.motivo}</div>}
                   {(m.correcciones || []).map((c,i) => <div className="desglose" key={i}>Corrección {fecha(c.registradoEn)}: {c.motivo} · antes: {c.anterior.referencia} / {c.anterior.nota}</div>)}
@@ -387,6 +428,19 @@ function Kardex({ producto: p, onCerrar }) {
           </tbody>
         </table>
       </div>
+      {reclamo && <div className="subtabla"><h3>Resolver reclamo #{reclamo.movimientoId}</h3>
+        <Selector label="Resultado recibido" valor={reclamo.resultado} onCambio={resultado => setReclamo(x => ({ ...x, resultado }))}
+          opciones={[{value:'reposicion',label:'Proveedor entregó unidades'},{value:'reintegro',label:'Proveedor devolvió dinero'},{value:'descuento',label:'Nota de crédito sobre la factura'}]} />
+        {reclamo.resultado === 'reposicion' ? <Campo label={`Unidades recibidas (${p.unidadUso})`} tipo="number" valor={reclamo.cantidad} onCambio={cantidad => setReclamo(x => ({ ...x, cantidad }))} /> :
+          <Campo label="Monto reconocido (USD)" tipo="number" valor={reclamo.monto} onCambio={monto => setReclamo(x => ({ ...x, monto }))} />}
+        {reclamo.resultado === 'reintegro' && <><Selector label="Método donde recibiste el dinero" valor={reclamo.metodo} vacio="Elegir" onCambio={metodo => setReclamo(x => ({ ...x, metodo }))}
+          opciones={(config.metodosPago || []).map(m => ({value:m.nombre,label:m.nombre}))} />
+          {monedaMetodoPago(reclamo.metodo) === 'Bs' && <Campo label="Bolívares realmente recibidos" tipo="number" valor={reclamo.montoBs} onCambio={montoBs => setReclamo(x => ({ ...x, montoBs }))} />}</>}
+        <div className="fila"><Campo label="Fecha" tipo="date" valor={reclamo.fecha} onCambio={fecha => setReclamo(x => ({ ...x, fecha }))} />
+          <Campo label="Referencia del proveedor" valor={reclamo.referencia} onCambio={referencia => setReclamo(x => ({ ...x, referencia }))} /></div>
+        <button onClick={async () => { try { await resolverReclamoMerma(reclamo); setReclamo(null) } catch(e) { alert(e.message) } }}>Registrar resultado</button>
+        <button className="sec" onClick={() => setReclamo(null)}>Cancelar</button>
+      </div>}
       {corrigiendo && <div className="subtabla"><h3>Corregir movimiento #{corrigiendo.id}</h3>
         <p className="ayuda">Referencia y nota conservan el valor anterior en el historial. La cantidad genera un ajuste compensatorio hoy; no modifica el monto de la factura ni el cobro de un pedido.</p>
         <div className="fila"><Campo label="Referencia correcta" valor={referenciaNueva} onCambio={setReferenciaNueva} />

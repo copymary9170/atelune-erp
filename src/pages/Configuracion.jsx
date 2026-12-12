@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import PerfilesTinta from '../components/PerfilesTinta.jsx'
 import Seguridad from '../components/Seguridad.jsx'
-import { db, exportarRespaldo, importarRespaldo, agregarDatos, reglaGeneral } from '../db.js'
+import { db, anotarAuditoria, exportarRespaldo, importarRespaldo, probarRestauracionRespaldo, agregarDatos, reglaGeneral } from '../db.js'
 import { Campo, useConfig } from '../components/ui.jsx'
 import { totalCostosFijos, fijosPorPedido, personas as listaPersonas, validarRegla } from '../lib/calc.js'
 import { CATEGORIAS_GASTO } from '../lib/contabilidad.js'
@@ -15,7 +15,10 @@ export default function Configuracion() {
   const [estado, setEstado] = useState('')
   const [estadoCobros, setEstadoCobros] = useState('')
   const archivo = useRef()
+  const archivoPrueba = useRef()
+  const [pruebaRespaldo, setPruebaRespaldo] = useState(null)
   const productosInv = useLiveQuery(() => db.productos.orderBy('nombre').toArray(), [], [])
+  const auditoria = useLiveQuery(() => db.auditoria.orderBy('registradoEn').reverse().limit(50).toArray(), [], [])
   const archivoCarga = useRef()
 
   async function agregarDesdeArchivo(e) {
@@ -43,7 +46,19 @@ export default function Configuracion() {
     const errorRegla = c.reparto.destinos.every((d) => d.pct == null || d.pct === '') ? null : validarRegla(c.reparto)
     if (errorRegla) return alert('Regla de reparto: ' + errorRegla)
     if (c.personas.some((p) => !p.nombre?.trim())) return alert('Escribe el nombre de cada persona.')
-    await db.config.put({ ...c, tarifaHora: c.personas[0]?.tarifaHora ?? null })
+    const campos = ['nombreNegocio','contacto','mermaPorDefecto','costoKwh','lema','ivaPct','vigenciaDias',
+      'condiciones','personas','reparto','costosFijos','pedidosEstimadosMes','lineas','metodosPago','perfilesTinta','categoriasGasto']
+    await db.transaction('rw', db.config, db.auditoria, async () => {
+      const actual = await db.config.get('general')
+      const cambios = Object.fromEntries(campos.filter(k => Object.hasOwn(c,k)).map(k => [k,c[k]]))
+      cambios.tarifaHora = c.personas[0]?.tarifaHora ?? null
+      await db.config.put({ ...actual, ...cambios })
+      const sensibles = ['ivaPct','lineas','metodosPago']
+      const anterior = Object.fromEntries(sensibles.map(k => [k,actual[k]]))
+      const nuevo = Object.fromEntries(sensibles.map(k => [k,cambios[k]]))
+      if (JSON.stringify(anterior) !== JSON.stringify(nuevo))
+        await anotarAuditoria({tipo:'configuracion_comercial',referencia:'general',anterior,nuevo})
+    })
     setEstado('Cambios guardados ✓')
     setTimeout(() => setEstado(''), 2500)
   }
@@ -85,6 +100,14 @@ export default function Configuracion() {
     } catch (err) {
       alert('No se pudo restaurar: ' + err.message)
     }
+    e.target.value = ''
+  }
+
+  async function probarRespaldo(e) {
+    const f = e.target.files[0]
+    if (!f) return
+    try { setPruebaRespaldo(await probarRestauracionRespaldo(JSON.parse(await f.text()))) }
+    catch (error) { setPruebaRespaldo({error:error.message}) }
     e.target.value = ''
   }
 
@@ -231,6 +254,14 @@ export default function Configuracion() {
       </div>
 
       <NubeTarjeta />
+      <details className="tarjeta"><summary>Historial de cambios sensibles</summary>
+        <p className="ayuda">Registra los cambios nuevos de precios, tasas y pagos con la cuenta local activa. No reconstruye cambios hechos antes de activar este historial.</p>
+        <div className="tabla-scroll"><table><thead><tr><th>Fecha y hora</th><th>Tipo</th><th>Referencia</th><th>Cuenta</th><th>Antes → Después</th></tr></thead><tbody>
+          {auditoria.map(a => <tr key={a.id}><td>{new Date(a.registradoEn).toLocaleString('es-VE',{timeZone:'America/Caracas'})}</td><td>{a.tipo}</td><td>{a.referencia}</td><td>{a.actor}</td>
+            <td>{JSON.stringify(a.anterior) || '—'} → {JSON.stringify(a.nuevo) || '—'}{a.motivo && ` · ${a.motivo}`}</td></tr>)}
+          {!auditoria.length && <tr><td colSpan={5}>Aún no hay cambios registrados.</td></tr>}
+        </tbody></table></div>
+      </details>
       {nubeConfigurada && <Seguridad />}
 
       <div className="tarjeta">
@@ -244,11 +275,19 @@ export default function Configuracion() {
         <p className="ayuda">«Restaurar» reemplaza todo. «Agregar productos y equipos» solo suma los que no existan, sin borrar nada.</p>
         <div className="acciones">
           <button onClick={descargar}>Descargar respaldo</button>
+          <button className="sec" onClick={() => archivoPrueba.current.click()}>Comprobar archivo sin restaurar…</button>
+          <input ref={archivoPrueba} type="file" accept="application/json" hidden onChange={probarRespaldo} />
           <button className="sec" onClick={() => archivo.current.click()}>Restaurar desde archivo…</button>
           <input ref={archivo} type="file" accept="application/json" hidden onChange={restaurar} />
           <button className="sec" onClick={() => archivoCarga.current.click()}>Agregar productos y equipos desde archivo…</button>
           <input ref={archivoCarga} type="file" accept="application/json" hidden onChange={agregarDesdeArchivo} />
         </div>
+        {pruebaRespaldo && <div className="subtabla" role="status">{pruebaRespaldo.error ? <p className="pendiente">{pruebaRespaldo.error}</p> : <>
+          <p><strong>{pruebaRespaldo.restauracionProbada ? 'Restauración de prueba completada en una base temporal' : 'Requiere revisión'}</strong> · fecha del archivo: {pruebaRespaldo.fecha || 'sin fecha'}.</p>
+          <p>{Object.entries(pruebaRespaldo.cantidades).map(([t,n]) => `${t}: ${n}`).join(' · ')}</p>
+          {pruebaRespaldo.avisos.map((a,i) => <p className="pendiente" key={i}>{a}</p>)}
+          <p className="ayuda">La prueba creó y borró una base temporal en este navegador. No modificó tus datos actuales.</p>
+        </>}</div>}
         {nubeConfigurada && <>
           <h3>Cobros pendientes y en revisión</h3>
           <p className="ayuda">Guarda este archivo por separado en un lugar seguro. Contiene información de pagos para conciliar los intentos de este dispositivo.</p>

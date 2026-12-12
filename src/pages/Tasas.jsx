@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import './tasas.css'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '../db.js'
+import { db, anotarAuditoria } from '../db.js'
 import { supabase } from '../nube.js'
 import { useTasasAutomaticas } from '../lib/use-tasas-automaticas.js'
 import { Campo, Selector } from '../components/ui.jsx'
@@ -103,12 +103,13 @@ export default function Tasas() {
     setOcupado(true)
     try {
       // Una sola transacción: si una fila falla, NINGUNA de las tasas del lote se guarda.
-      await db.transaction('rw', db.tasas, async () => {
+      await db.transaction('rw', db.tasas, db.auditoria, async () => {
         await db.tasas.bulkAdd(registros.map(r => ({
           ...r,
           hora: r.hora || new Date().toTimeString().slice(0, 5),
           registradoEn: new Date().toISOString(),
         })))
+        await anotarAuditoria({tipo:'tasas',referencia:fechaLote,nuevo:registros.map(r => ({tipo:r.tipo,tasa:r.tasa,fecha:r.fecha,origen:r.origen}))})
       })
       setMensaje('Se guardaron ' + registros.length + ' tasas independientes. No se alteró ninguna tasa antigua.')
       setFilas(filasIniciales())

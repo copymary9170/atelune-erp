@@ -10,9 +10,10 @@ import { borradorCotizacion, calcularCotizacionRapida } from './lib/cotizaciones
 import { calcularCompra } from './lib/compras.js'
 import { sugerirPrecioDetal } from './lib/precio-detal.js'
 import { calcularCarritoReventa } from './lib/carrito-reventa.js'
-import { reservasProducto, proyectarUbicaciones, existenciasUbicadas } from './lib/control-inventario.js'
+import { reservasProducto, proyectarUbicaciones, existenciasUbicadas, stockVentaNormal, UBICACIONES_CALIDAD } from './lib/control-inventario.js'
 import { calcularConversion, libroTesoreria } from './lib/tesoreria.js'
 import { facturasPorPagar } from './lib/proveedores-facturas.js'
+import { revisarRespaldo } from './lib/revisar-respaldo.js'
 import { fechaContable, hoy } from './lib/format.js'
 
 // Base de datos local (IndexedDB, dentro del navegador).
@@ -58,12 +59,19 @@ instancia.version(4).stores({
 })
 instancia.version(5).stores({ cobrosPendientes: 'pedidoId' })
 instancia.version(6).stores({ cobrosRevisados: 'operacion' })
+instancia.version(7).stores({ auditoria:'++id, registradoEn, tipo, referencia' })
   return instancia
 }
 
 // El binding ES mutable: cada consulta usa la base asignada a la sesión actual.
 // La interfaz siempre se desmonta antes de cambiarla.
 export let db = crearBase(NOMBRE_BASE_LEGADA)
+
+export async function anotarAuditoria({ tipo, referencia, anterior = null, nuevo = null, motivo = '' }) {
+  return db.auditoria.add({ tipo, referencia:String(referencia), anterior, nuevo,
+    motivo:String(motivo || '').trim(), actor:db.name.startsWith('atelune-erp-cuenta-') ? db.name.slice(19) : 'base-local',
+    registradoEn:new Date().toISOString() })
+}
 
 export const TIPOS_PRODUCTO = {
   reventa: 'Producto de reventa',
@@ -190,6 +198,19 @@ export async function registrarConciliacionDinero({ metodo, fecha, saldoReal, no
   })
 }
 
+export async function resolverConciliacionDinero({ id, motivo, referenciaCorreccion }) {
+  if (!String(motivo || '').trim()) throw new Error('Explica la causa o investigación de la diferencia.')
+  return db.transaction('rw', db.config, async () => {
+    const c = await getConfig()
+    const actual = (c.conciliacionesDinero || []).find(x => x.id === id)
+    if (!actual || actual.resolucion) throw new Error('La diferencia ya fue revisada o no existe.')
+    const resolucion = { motivo:String(motivo).trim().slice(0,500),
+      referenciaCorreccion:String(referenciaCorreccion || '').trim().slice(0,120),
+      registradoEn:new Date().toISOString() }
+    await db.config.update('general', { conciliacionesDinero:c.conciliacionesDinero.map(x => x.id === id ? { ...x, resolucion } : x) })
+  })
+}
+
 export async function guardarCotizacionReposicion({ productoId, costoUnitario, fecha, proveedor }) {
   validarFechaOperacion(fecha)
   if (!Number.isFinite(Number(costoUnitario)) || !(Number(costoUnitario) > 0)) throw new Error('Indica costo unitario positivo con delivery incluido.')
@@ -209,7 +230,7 @@ export async function tasaVigente(tipo = 'bcv_usd', fechaMax = '9999-12-31') {
 
 export async function registrarMovimiento({ productoId, tipo, cantidad, costoUnitario, fecha, referencia, nota, pedidoId, proveedorId, pagadoCon, origen, tasa, tasaDetalle, compra, apartadoId, ubicacionOrigen, ubicacionDestino, conteoId, correccionDe, loteCompraId, causaMerma, reclamoEstado, registradoEn = new Date().toISOString() }) {
   if (fecha != null) validarFechaOperacion(fecha)
-  return db.transaction('rw', db.productos, db.movimientos, db.config, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.config, db.auditoria, async () => {
     const p = await db.productos.get(productoId)
     if (!p) throw new Error('Producto no encontrado')
     let costoLoteUnitario = null
@@ -258,6 +279,59 @@ export async function registrarMovimiento({ productoId, tipo, cantidad, costoUni
   })
 }
 
+/** Una sola resolución por merma, con contrapartida física o financiera verificable. */
+export async function resolverReclamoMerma({ movimientoId, resultado, cantidad, monto, metodo, montoBs, fecha, referencia }) {
+  validarFechaOperacion(fecha)
+  return db.transaction('rw', db.productos, db.movimientos, db.gastos, db.config, db.auditoria, async () => {
+    const m = await db.movimientos.get(Number(movimientoId))
+    if (!m || m.tipo !== 'merma' || !['pendiente','aceptado'].includes(m.reclamoEstado) || m.reclamoResolucion)
+      throw new Error('Selecciona una merma con reclamo abierto.')
+    if (fecha < m.fecha) throw new Error('La resolución no puede preceder a la merma.')
+    const maximo = Number(m.cantidad) * Number(m.costoUnitario)
+    if (!(maximo > 0)) throw new Error('La merma no conserva un costo verificable.')
+    if (resultado === 'reposicion') {
+      const q = Number(cantidad)
+      if (!(q > 0) || q > Number(m.cantidad) || !Number.isFinite(q)) throw new Error('La reposición debe ser positiva y no superar la merma.')
+      await registrarMovimiento({ productoId:m.productoId, tipo:'entrada', cantidad:q,
+        costoUnitario:Number(m.costoUnitario), fecha, referencia, nota:`Reposición del reclamo #${m.id}`,
+        origen:'reposicion_merma' })
+    } else if (resultado === 'reintegro' || resultado === 'descuento') {
+      const v = Number(monto)
+      if (!(v > 0) || v > maximo + .005 || !Number.isFinite(v) || Math.abs(v*100-Math.round(v*100)) > 1e-7)
+        throw new Error('El monto debe tener hasta dos decimales y no superar el costo de la merma.')
+      let pago = null, bolivares = null
+      if (resultado === 'reintegro') {
+        const c = await getConfig()
+        if (!(c.metodosPago || []).some(x => x.nombre === metodo) || !monedaMetodoPago(metodo))
+          throw new Error('Elige un método que indique Bs o USD.')
+        pago = metodo
+        bolivares = monedaMetodoPago(metodo) === 'Bs' ? Number(montoBs) : null
+        if (bolivares !== null && (!(bolivares > 0) || !Number.isFinite(bolivares) || Math.abs(bolivares*100-Math.round(bolivares*100)) > 1e-7))
+          throw new Error('Indica los bolívares realmente recibidos.')
+      } else {
+        const compra = m.loteCompraId && await db.movimientos.get(m.loteCompraId)
+        if (compra?.pagadoCon !== 'credito' || !compra.compra?.facturaId)
+          throw new Error('El descuento requiere una factura a crédito vinculada al lote.')
+        const facturas = facturasPorPagar(await db.movimientos.toArray(), await db.gastos.toArray())
+        const f = facturas.find(x => x.id === compra.compra.facturaId)
+        if (!f || v > f.saldo + .005) throw new Error('El descuento supera el saldo por pagar de la factura.')
+        pago = null
+      }
+      const compra = m.loteCompraId && await db.movimientos.get(m.loteCompraId)
+      await db.gastos.add({ tipo:resultado === 'reintegro' ? 'reintegro_proveedor' : 'nota_credito_proveedor',
+        fecha, monto:v, montoBs:bolivares, pagadoCon:pago, proveedorId:compra?.proveedorId || null,
+        facturaId:resultado === 'descuento' ? compra.compra.facturaId : null,
+        descripcion:`Reclamo por merma #${m.id} · ${String(referencia || '').trim()}` })
+    } else throw new Error('Elige reposición, reintegro o descuento sobre deuda.')
+    const resolucion = { resultado, cantidad:resultado === 'reposicion' ? Number(cantidad) : null,
+      monto:resultado !== 'reposicion' ? Number(monto) : null, fecha, referencia:String(referencia || '').trim(),
+      registradoEn:new Date().toISOString() }
+    await db.movimientos.update(m.id, { reclamoEstado:'resuelto', reclamoResolucion:resolucion })
+    await anotarAuditoria({tipo:'resolver_reclamo',referencia:m.id,anterior:{estado:m.reclamoEstado},nuevo:resolucion})
+    return resolucion
+  })
+}
+
 export async function registrarTrasladoInventario({ productoId, origen, destino, cantidad, fecha, motivo }) {
   validarFechaOperacion(fecha)
   const q = Number(cantidad), desde = String(origen || '').trim(), hacia = String(destino || '').trim()
@@ -275,6 +349,31 @@ export async function registrarTrasladoInventario({ productoId, origen, destino,
       registradoEn:new Date().toISOString(), ubicacionOrigen:desde, ubicacionDestino:hacia,
       referencia:'Traslado', nota:motivo.trim(), stockResultante:p.stock,
       costoUnitario:p.costoPromedio, costoPromedioResultante:p.costoPromedio })
+  })
+}
+
+export async function clasificarDeterioro({ productoId, origen, destino, cantidad, fecha, motivo, valorRecuperable }) {
+  validarFechaOperacion(fecha)
+  if (!UBICACIONES_CALIDAD.includes(destino)) throw new Error('Selecciona una clasificación de producto deteriorado.')
+  const v = Number(valorRecuperable)
+  if (valorRecuperable !== '' && valorRecuperable != null && (!Number.isFinite(v) || v < 0))
+    throw new Error('El valor recuperable debe ser no negativo.')
+  return db.transaction('rw', db.productos, db.movimientos, db.config, db.auditoria, async () => {
+    const producto = await db.productos.get(Number(productoId))
+    if (!producto) throw new Error('Producto no encontrado.')
+    const c = await getConfig()
+    const reservadas = reservasProducto(c.apartadosReventa, producto.id, null, Number(producto.factor) || 1)
+    if (stockVentaNormal(producto) - Number(cantidad) + 1e-9 < reservadas && !UBICACIONES_CALIDAD.includes(origen))
+      throw new Error('Estas unidades están apartadas para una venta. Libera el apartado antes de clasificarlas.')
+    const id = await registrarTrasladoInventario({ productoId, origen, destino, cantidad, fecha, motivo })
+    await db.config.update('general', { clasificacionesDeterioro:[...(c.clasificacionesDeterioro || []), {
+      id:crypto.randomUUID(), movimientoId:id, productoId:Number(productoId), origen, destino,
+      cantidad:Number(cantidad), fecha, motivo:String(motivo).trim(),
+      valorRecuperable:valorRecuperable === '' || valorRecuperable == null ? null : v,
+      registradoEn:new Date().toISOString() }] })
+    await anotarAuditoria({tipo:'clasificar_deterioro',referencia:productoId,
+      nuevo:{cantidad:Number(cantidad),origen,destino,valorRecuperable:v},motivo})
+    return id
   })
 }
 
@@ -341,7 +440,7 @@ export async function corregirCantidadMovimiento({ movimientoId, cantidadCorrect
 }
 
 // ---------- Respaldo ----------
-const TABLAS = ['config', 'productos', 'movimientos', 'activos', 'tasas', 'plantillas', 'cotizaciones', 'clientes', 'proveedores', 'pedidos', 'gastos', 'asientosManuales', 'cajaArqueos']
+const TABLAS = ['config', 'productos', 'movimientos', 'activos', 'tasas', 'plantillas', 'cotizaciones', 'clientes', 'proveedores', 'pedidos', 'gastos', 'asientosManuales', 'cajaArqueos', 'auditoria']
 
 export async function exportarDatos({ origen = db } = {}) {
   const datos = { app: 'atelune-erp', version: 1, fecha: new Date().toISOString() }
@@ -358,7 +457,7 @@ export async function exportarRespaldo() {
 }
 
 export async function tieneDatos({ origen = db } = {}) {
-  for (const t of ['productos', 'pedidos', 'cotizaciones', 'activos', 'gastos', 'clientes', 'proveedores', 'movimientos', 'plantillas', 'asientosManuales', 'cajaArqueos'])
+  for (const t of ['productos', 'pedidos', 'cotizaciones', 'activos', 'gastos', 'clientes', 'proveedores', 'movimientos', 'plantillas', 'asientosManuales', 'cajaArqueos', 'auditoria'])
     if ((await origen[t].count()) > 0) return true
   return false
 }
@@ -482,6 +581,24 @@ export async function importarRespaldo(datos, { destino = db } = {}) {
   })
 }
 
+/** Ensayo aislado de importación; jamás toca la base activa. */
+export async function probarRestauracionRespaldo(datos) {
+  const informe = revisarRespaldo(datos, TABLAS)
+  if (!informe.apto) throw new Error('El respaldo tiene referencias ausentes. Revisa los avisos antes de usarlo.')
+  const nombre = `atelune-prueba-respaldo-${crypto.randomUUID()}`
+  const temporal = crearBase(nombre)
+  try {
+    await temporal.open()
+    await importarRespaldo(datos, { destino:temporal })
+    for (const tabla of TABLAS) if (Array.isArray(datos[tabla]) && await temporal[tabla].count() !== datos[tabla].length)
+      throw new Error(`La restauración de prueba no concilió la tabla ${tabla}.`)
+    return { ...informe, restauracionProbada:true }
+  } finally {
+    temporal.close()
+    await Dexie.delete(nombre)
+  }
+}
+
 async function siguienteNumeroCotizacion() {
   const ultima = await db.cotizaciones.orderBy('numero').last()
   return Math.max(0, Number(ultima?.numero) || 0) + 1
@@ -569,17 +686,18 @@ export function prepararAbono(pedido, datos) {
 }
 
 export async function registrarAbono(pedidoId, datos) {
-  return db.transaction('rw', db.pedidos, async () => {
+  return db.transaction('rw', db.pedidos, db.auditoria, async () => {
     const pedido = await db.pedidos.get(pedidoId)
     const abonos = pedido?.abonos || []
     if (datos.idOperacion && abonos.some(a => a.idOperacion === datos.idOperacion)) return
     const abono = prepararAbono(pedido, datos)
     await db.pedidos.update(pedidoId, { abonos: [...abonos, abono] })
+    await anotarAuditoria({tipo:'cobro',referencia:pedidoId,nuevo:{monto:abono.monto,metodo:abono.metodo,fecha:abono.fecha}})
   })
 }
 
 export async function anularAbonoLocal(pedidoId, indice, anterior, motivo) {
-  return db.transaction('rw', db.pedidos, async () => {
+  return db.transaction('rw', db.pedidos, db.auditoria, async () => {
     const pedido = await db.pedidos.get(pedidoId)
     const abonos = [...(pedido?.abonos || [])]
     if (!abonos[indice] || abonos[indice].anulado ||
@@ -587,6 +705,7 @@ export async function anularAbonoLocal(pedidoId, indice, anterior, motivo) {
     abonos[indice] = { ...abonos[indice], anulado: true, motivoAnulacion: motivo.trim().slice(0,300),
       fechaAnulacion: new Date().toISOString() }
     await db.pedidos.update(pedidoId, { abonos })
+    await anotarAuditoria({tipo:'anulacion_cobro',referencia:pedidoId,anterior:{monto:anterior.monto,metodo:anterior.metodo},motivo})
   })
 }
 
@@ -753,7 +872,7 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
     delivery, reparto, monedaFactura, pagadoCon, monedaPago, tasa })
   const detalle = detalleTasaOperacion(tasa, fecha, tasaDetalle)
   const facturaId = crypto.randomUUID()
-  return db.transaction('rw', db.productos, db.movimientos, db.config, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.config, db.auditoria, async () => {
     for (const [i, l] of lineas.entries()) {
       const compra = { ...calculo.lineas[i], facturaId, vencimiento:vencimiento || null }
       await registrarMovimiento({
@@ -765,10 +884,15 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
       const producto = await db.productos.get(l.productoId)
       if (producto?.tipo === 'reventa' && Object.hasOwn(margenesDetal, l.productoId)) {
         const propuesta = sugerirPrecioDetal(producto.costoPromedio, 1, margenesDetal[l.productoId])
-        if (propuesta) await db.productos.update(l.productoId, {
-          precioVenta: propuesta.precioUnitario,
-          margenDetalPct: Number(margenesDetal[l.productoId]),
-        })
+        if (propuesta) {
+          await db.productos.update(l.productoId, {
+            precioVenta: propuesta.precioUnitario,
+            margenDetalPct: Number(margenesDetal[l.productoId]),
+          })
+          if (producto.precioVenta !== propuesta.precioUnitario)
+            await anotarAuditoria({tipo:'precio_por_compra',referencia:l.productoId,
+              anterior:producto.precioVenta,nuevo:propuesta.precioUnitario})
+        }
       }
     }
   })
@@ -776,7 +900,7 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
 
 /** Vincula un pago con una factura de compra, sin exceder su saldo. */
 export async function guardarPagoFactura(datos) {
-  return db.transaction('rw', db.movimientos, db.gastos, async () => {
+  return db.transaction('rw', db.movimientos, db.gastos, db.auditoria, async () => {
     const movimientos = await db.movimientos.toArray()
     const gastos = await db.gastos.toArray()
     const factura = facturasPorPagar(movimientos, gastos.filter(g => g.id !== datos.id))
@@ -786,6 +910,7 @@ export async function guardarPagoFactura(datos) {
     if (!(Number(datos.monto) > 0) || Number(datos.monto) > factura.saldo + 0.005)
       throw new Error(`El pago excede el saldo de la factura ($${factura.saldo.toFixed(2)}).`)
     await db.gastos.put(datos)
+    await anotarAuditoria({tipo:'pago_factura',referencia:datos.facturaId,nuevo:{monto:datos.monto,metodo:datos.pagadoCon}})
   })
 }
 
@@ -808,8 +933,8 @@ export async function registrarVentaReventa({ items, productoId, cantidad, unida
       const reservado = apartados.filter(a => a.estado === 'activo' && a.id !== apartadoId)
         .flatMap(a => a.items).filter(it => Number(it.productoId) === l.productoId)
         .reduce((s, it) => s + Number(it.cantidad) * (it.unidadVenta === 'compra' ? Number(productos.find(p => p.id === l.productoId)?.factor) : 1), 0)
-      if (l.unidadesUso + reservado > Number(productos.find(p => p.id === l.productoId)?.stock))
-        throw new Error(`Existencias apartadas: no alcanza «${l.nombre}».`)
+      if (l.unidadesUso + reservado > stockVentaNormal(productos.find(p => p.id === l.productoId)))
+        throw new Error(`Existencias aptas para venta insuficientes o apartadas: «${l.nombre}».`)
     }
     if ((totalEsperado != null && carrito.total !== Number(totalEsperado)) ||
         (costoEsperado != null && carrito.costo !== Number(costoEsperado)))
