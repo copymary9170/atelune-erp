@@ -1,4 +1,5 @@
 import { descuentoPorCantidad } from './escalas-cotizaciones.js'
+import { desgloseIva } from './iva-renglones.js'
 import { fechaContable } from './format.js'
 
 // Cálculos puros (sin base de datos), probados en calc.test.js.
@@ -178,7 +179,12 @@ export function calcularCotizacion(cot, { productos, activos, config }) {
   const antesComision = subtotal + envio
   const conComision = comPct < 1 ? antesComision / (1 - comPct) : antesComision
   const comision = conComision - antesComision
-  const iva = cot.aplicarIva ? conComision * (n(config.ivaPct) / 100) : 0
+  let ivaDetalle = null, ivaError = ''
+  if (cot.aplicarIva && items.length) {
+    try { ivaDetalle = desgloseIva(items, renglones.map(r => r.precio), envio + comision, config.ivaPct) }
+    catch (error) { ivaError = error.message }
+  }
+  const iva = ivaDetalle?.total || 0
   const total = conComision + iva
   const ganancia = subtotal - costoTotal
   const tasa = n(cot.tasa)
@@ -191,6 +197,7 @@ export function calcularCotizacion(cot, { productos, activos, config }) {
     envio,
     comision,
     iva,
+    ivaDesglose:ivaDetalle?.grupos || [], ivaRenglones:ivaDetalle?.renglones || [], ivaError,
     total,
     ganancia,
     margenReal: subtotal > 0 ? ganancia / subtotal : 0,

@@ -1,13 +1,14 @@
 import { prepararVentaInventario } from './venta-inventario.js'
 import { centavosMoneda } from './pagos.js'
 import { stockVentaNormal } from './control-inventario.js'
+import { desgloseIva } from './iva-renglones.js'
 
 const red = x => Math.round((x + Number.EPSILON) * 100) / 100
 // Redondear hacia arriba al centavo: el precio mínimo nunca queda bajo el costo.
 export const precioMinimoReventa = costo => Math.ceil(Number(costo) * 100 - 1e-9) / 100
 
 /** Calcula toda la venta desde el inventario; nunca confía en precios enviados por la pantalla. */
-export function calcularCarritoReventa(items, productos, margenPct) {
+export function calcularCarritoReventa(items, productos, margenPct, aplicarIva = false) {
   if (!Array.isArray(items) || !items.length) throw new Error('Agrega al menos un artículo.')
   const vistos = new Set()
   const lineas = items.map(item => {
@@ -38,8 +39,17 @@ export function calcularCarritoReventa(items, productos, margenPct) {
       precioListaUnitario: base.precioUnitario, precioMinimoUnitario: precioMinimoReventa(base.costoUnitario), venta, costo,
       ganancia: red(venta - costo), promocion }
   })
-  const total = red(lineas.reduce((s, l) => s + l.venta, 0))
+  const subtotal = red(lineas.reduce((s, l) => s + l.venta, 0))
+  const ivaDetalle = aplicarIva ? desgloseIva(lineas.map(l => {
+    const p = productos.find(x => x.id === l.productoId)
+    return { ...p, ivaTipo:p.ivaTipo || 'pendiente' }
+  }),
+    lineas.map(l => l.venta), 0, null) : null
+  const iva = ivaDetalle?.total || 0
+  const total = red(subtotal + iva)
   const costo = red(lineas.reduce((s, l) => s + l.costo, 0))
-  return { lineas, total, costo, ganancia: red(total - costo),
+  return { lineas:lineas.map((l,i) => ({ ...l, iva:ivaDetalle?.renglones[i]?.iva || 0,
+    ivaTipo:ivaDetalle?.renglones[i]?.tipo || null, ivaPct:ivaDetalle?.renglones[i]?.tasa || 0 })),
+    subtotal, iva, ivaDesglose:ivaDetalle?.grupos || [], total, costo, ganancia: red(subtotal - costo),
     pierdeDinero: lineas.some(l => l.venta < l.costo) }
 }

@@ -7,7 +7,7 @@ export function resumenProductosReventa(productos, pedidos, movimientos, apartad
       .filter(x => x.it.productoId === p.id)
     const unidades = ventas.reduce((s, x) => s + Number(x.it.cantidad) *
       (x.it.descripcion?.endsWith(`(${p.unidadCompra})`) ? Number(p.factor) || 1 : 1), 0)
-    const ingresos = red(ventas.reduce((s, x) => s + Number(x.precio?.precio || 0), 0))
+    const ingresos = red(ventas.reduce((s, x) => s + Number(x.precio?.ventaSinIva ?? x.precio?.precio ?? 0), 0))
     const costo = red(ventas.reduce((s, x) => s + Number(x.precio?.costo || 0), 0))
     const reservado = apartados.filter(a => a.estado === 'activo').flatMap(a => a.items)
       .filter(it => Number(it.productoId) === p.id).reduce((s, it) => s + Number(it.cantidad) *
@@ -30,9 +30,11 @@ export function textoComprobanteReventa(pedido, negocio = 'Atelune') {
     `${it.cantidad} × ${it.descripcion}: $${Number(pedido.precios?.[i]?.precio || 0).toFixed(2)}`)
   return [negocio, `Venta #${pedido.numero} · ${pedido.fecha}`,
     pedido.cliente && `Cliente: ${pedido.cliente}`, ...detalle,
+    Array.isArray(pedido.ivaDesglose) && `Base sin IVA: $${Number(pedido.subtotal).toFixed(2)} · IVA: $${Number(pedido.iva).toFixed(2)}`,
     `Total: $${Number(pedido.total).toFixed(2)}`,
     pedido.totalBs != null && `Equivalente: Bs ${Number(pedido.totalBs).toFixed(2)}`,
     pedido.tasa && `Tasa aplicada: ${Number(pedido.tasa).toFixed(4)} Bs/USD`,
     `Pagado: $${(pedido.abonos || []).filter(a => !a.anulado).reduce((s, a) => s + Number(a.monto || 0), 0).toFixed(2)}`,
+    'Comprobante interno; no sustituye una factura fiscal.',
   ].filter(Boolean).join('\n')
 }

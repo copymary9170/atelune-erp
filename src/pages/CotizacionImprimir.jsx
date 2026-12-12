@@ -71,7 +71,8 @@ export default function CotizacionImprimir() {
             <tr><td>Subtotal</td><td className="num">{usd(k.subtotal)}</td></tr>
             {k.envio > 0 && <tr><td>Envío</td><td className="num">{usd(k.envio)}</td></tr>}
             {k.comision > 0 && <tr><td>Recargo método de pago</td><td className="num">{usd(k.comision)}</td></tr>}
-            {k.iva > 0 && <tr><td>IVA ({num(config.ivaPct)} %)</td><td className="num">{usd(k.iva)}</td></tr>}
+            {(k.ivaDesglose || []).map(g => <tr key={g.tipo + ':' + g.tasa}><td>Base {g.tipo} {g.tasa ? `(${num(g.tasa)} %)` : ''}</td><td className="num">{usd(g.base)} · IVA {usd(g.iva)}</td></tr>)}
+            {k.iva > 0 && <tr><td>IVA total</td><td className="num">{usd(k.iva)}</td></tr>}
             <tr className="total"><td>Total</td><td className="num">{usd(k.total)}</td></tr>
             {k.totalBs != null && <tr><td className="desglose">En Bs (tasa efectiva {num(c.tasa, 4)} Bs/USD{c.tasaDetalle?.tipo ? ' · ' + (TIPOS_TASA[c.tasaDetalle.tipo]?.nombre || c.tasaDetalle.tipo) : ''})</td><td className="num desglose">{bs(k.totalBs)}</td></tr>}
           </tbody>
