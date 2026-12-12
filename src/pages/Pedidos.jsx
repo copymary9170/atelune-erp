@@ -247,6 +247,10 @@ export function PedidoDetalle() {
                         (a.tasaDetalle?.origen === 'manual' ? 'Captura manual' : TIPOS_TASA[a.tasaDetalle?.tipo]?.nombre || 'Tasa histórica'))}
                       {a.tasaDetalle?.fecha && ' · ref. ' + fecha(a.tasaDetalle.fecha)}
                     </div>}
+                    {a.efectivoRecibido != null && <div className="desglose">
+                      Recibido: {a.monedaPago === 'Bs' ? bs(a.efectivoRecibido) : usd(a.efectivoRecibido)}
+                      {' · '}Vuelto: {a.monedaVuelto === 'Bs' ? bs(a.vuelto) : usd(a.vuelto)} por {a.metodoVuelto}
+                    </div>}
                     {a.saldoDespues != null && <div className="desglose">
                       {a.saldoDespues < 0 ? 'Excedente al registrar: ' : 'Saldo al registrar: '}{usd(Math.abs(a.saldoDespues))}
                     </div>}

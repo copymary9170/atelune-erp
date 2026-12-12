@@ -36,11 +36,18 @@ export function resumenMovimientosCaja({ pedidos = [], gastos = [], movimientos 
     registros.push({ origen, id, detalle, estado: 'ok', signo, importe: Number(importe) })
   }
   for (const p of pedidos) for (const [indice, a] of (p.abonos || []).entries()) {
-    if (a.anulado || !enPeriodo(a.fecha) || a.metodo !== metodo) continue
-    convertir(a.reembolsoReventa ? -a.monto : a.monto,
-      a.reembolsoReventa ? { ...a, montoBs: a.montoBs == null ? null : -a.montoBs } : a,
-      a.reembolsoReventa ? 'reembolso' : 'pago', String(p.id) + ':' + indice,
-      a.reembolsoReventa ? -1 : 1, (a.reembolsoReventa ? 'Reembolso ' : 'Abono ') + (p.numero ?? p.id))
+    if (a.anulado || !enPeriodo(a.fecha)) continue
+    if (a.metodo === metodo) {
+      const reembolso = !!a.reembolsoReventa
+      const fisico = reembolso ? -Number(a.monto) : a.efectivoRecibido ?? a.monto
+      const bsFisico = reembolso ? a.montoBs == null ? null : -Number(a.montoBs)
+        : a.efectivoRecibido != null && moneda === 'Bs' ? a.efectivoRecibido : a.montoBs
+      convertir(fisico, { ...a, montoBs:bsFisico }, reembolso ? 'reembolso' : 'pago', String(p.id) + ':' + indice,
+        reembolso ? -1 : 1, (reembolso ? 'Reembolso ' : 'Abono ') + (p.numero ?? p.id))
+    }
+    if (a.metodoVuelto === metodo && Number(a.vuelto) > 0) convertir(a.vuelto,
+      { montoBs:moneda === 'Bs' ? a.vuelto : null, tasa:a.tasa }, 'vuelto',String(p.id) + ':' + indice,
+      -1, 'Vuelto del pedido ' + (p.numero ?? p.id))
   }
   for (const g of gastos) {
     if (!enPeriodo(g.fecha) || g.pagadoCon !== metodo || g.pagadoCon === 'credito') continue

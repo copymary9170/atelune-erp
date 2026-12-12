@@ -3,13 +3,14 @@ import { aplicarMovimiento, calcularCotizacion, consumoPedido, faltantesDeCosto,
 import { prepararDuplicadoCotizacion } from './lib/escalas-cotizaciones.js'
 import { calcularArqueo, resumenMovimientosCaja } from './lib/caja.js'
 import { seleccionarTasa } from './lib/tasas-multiples.js'
-import { congelarConversion, detalleTasaOperacion, validarFechaOperacion, monedaMetodoPago } from './lib/pagos.js'
-import { calcularCobro } from './lib/cobros.js'
+import { congelarConversion, detalleTasaOperacion, validarFechaOperacion, monedaMetodoPago, equivalenteBs } from './lib/pagos.js'
+import { calcularCobro, calcularVuelto } from './lib/cobros.js'
 import { resumenSaldoPedido } from './lib/cuentas-cobrar.js'
 import { borradorCotizacion, calcularCotizacionRapida } from './lib/cotizaciones.js'
 import { calcularCompra } from './lib/compras.js'
 import { sugerirPrecioDetal } from './lib/precio-detal.js'
 import { calcularCarritoReventa } from './lib/carrito-reventa.js'
+import { calcularMostrador } from './lib/mostrador.js'
 import { reservasProducto, proyectarUbicaciones, existenciasUbicadas, stockVentaNormal, UBICACIONES_CALIDAD } from './lib/control-inventario.js'
 import { calcularConversion, libroTesoreria } from './lib/tesoreria.js'
 import { facturasPorPagar } from './lib/proveedores-facturas.js'
@@ -707,6 +708,47 @@ export async function crearVentaRapidaServicio({ plantillaId, cantidad, precioVi
   })
 }
 
+/** Carrito de productos y servicios en un pedido; el cobro se registra por cada medio real. */
+export async function crearVentaMostrador({ items, aplicarIva = false, cliente = '', fecha, tasa, tasaDetalle, totalEsperado, costoEsperado }) {
+  validarFechaOperacion(fecha)
+  if (!Number.isFinite(Number(tasa)) || Number(tasa) <= 0) throw new Error('Elige la tasa para mostrar el total en bolívares.')
+  return db.transaction('rw', db.plantillas, db.productos, db.movimientos, db.activos, db.config, db.pedidos, db.auditoria, async () => {
+    const config = await getConfig()
+    const productos = await db.productos.toArray()
+    const propuesta = calcularMostrador(items, { productos, plantillas:await db.plantillas.toArray(),
+      activos:await db.activos.toArray(), config }, aplicarIva)
+    if (Math.abs(propuesta.total - Number(totalEsperado)) > .005 || Math.abs(propuesta.costo - Number(costoEsperado)) > .005)
+      throw new Error('El precio o el costo cambió. Revisa el carrito antes de confirmar.')
+    const totalBs = equivalenteBs(propuesta.total,tasa)
+    if (totalBs == null) throw new Error('La conversión en bolívares excede el importe permitido.')
+    const numero = ((await db.pedidos.orderBy('numero').last())?.numero ?? 0) + 1
+    const registradoEn = new Date().toISOString()
+    const id = await db.pedidos.add({
+      numero, fecha, fechaEntrega:fecha, estado:'entregado', origen:'mostrador_mixto',
+      cliente:String(cliente).trim(), clienteId:null, contactoCliente:'',
+      items:propuesta.lineas.map(l => l.tipo === 'servicio' ? l.item : {
+        descripcion:l.descripcion, cantidad:l.cantidad, productoId:l.id, unidadVenta:items.find(x => x.tipo === 'producto' && Number(x.productoId) === l.id)?.unidadVenta || 'uso', materiales:[] }),
+      precios:propuesta.lineas.map(l => ({ precio:l.base, precioUnitario:l.base/l.cantidad, costo:l.costo,
+        iva:l.iva, tipo:l.tipo })),
+      reparto:structuredClone(reglaGeneral(config)), costoIncompleto:[],
+      costosUnitariosPresupuesto:{}, subtotal:propuesta.subtotal, total:propuesta.total, iva:propuesta.iva,
+      ivaDesglose:structuredClone(propuesta.ivaDesglose), costoTotal:propuesta.costo, ganancia:propuesta.ganancia,
+      tasa:Number(tasa), tasaDetalle:detalleTasaOperacion(tasa,fecha,tasaDetalle),
+      totalBs, abonos:[], inventarioDescontado:true,
+      historial:[{fecha:registradoEn,fechaContable:fecha,estado:'entregado'}], notas:'Venta de mostrador',
+    })
+    for (const l of propuesta.lineas) {
+      if (l.tipo === 'producto') await registrarMovimiento({productoId:l.id,tipo:'salida',cantidad:l.unidadesUso,
+        fecha,registradoEn,referencia:codigoPedido(numero),nota:'Venta de mostrador',pedidoId:id,origen:'venta_reventa'})
+      else for (const c of consumoPedido([l.item],config)) await registrarMovimiento({productoId:c.productoId,
+        tipo:'salida',cantidad:c.cantidad,fecha,registradoEn,referencia:codigoPedido(numero),
+        nota:'Consumo de servicio en mostrador',pedidoId:id,origen:'consumo_produccion'})
+    }
+    await anotarAuditoria({tipo:'venta_mostrador',referencia:id,nuevo:{total:propuesta.total,items:propuesta.lineas.length}})
+    return id
+  })
+}
+
 // ---------- Pedidos ----------
 export function prepararAbono(pedido, datos) {
   const { fecha, metodo, tasa, tipoTasa, tasaDetalle, nota, banco, idOperacion, saldoEsperado, modo } = datos
@@ -722,8 +764,10 @@ export function prepararAbono(pedido, datos) {
     monto: Number(datos.monto), montoBs: congelarConversion(datos.monto, tasa, metodo),
   }
   if (!Number.isFinite(montos.monto) || !(montos.monto > 0)) throw new Error('Indica un monto válido.')
+  const vuelto = calcularVuelto(datos, montos.importePago ?? montos.monto)
   return {
     ...montos, fecha, metodo, tasa, tipoTasa, tasaDetalle: detalleTasaOperacion(tasa, fecha, tasaDetalle), nota,
+    ...(vuelto || {}),
     ...(idOperacion ? { idOperacion } : {}),
     ...(banco?.trim() ? { banco: banco.trim() } : {}),
     saldoAntes: pendiente, saldoDespues: redondear(pendiente - montos.monto),
