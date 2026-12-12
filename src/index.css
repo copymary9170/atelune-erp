@@ -431,6 +431,9 @@ button:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 .acciones-hoy { margin-top: 12px; }
 .accion-hoy { border: 1px solid var(--linea); border-radius: var(--r-m); padding: 15px; }
 .accion-hoy p { margin: 8px 0 12px; }
+.caja-campos { align-items: flex-start; }
+.caja-campos > * { min-width: 160px; }
+.caja-tabla { min-width: 0; }
 
 @media (max-width: 600px) {
   .reventa-articulos table, .reventa-articulos tbody, .reventa-articulos tr, .reventa-articulos td { display: block; width: 100%; }
