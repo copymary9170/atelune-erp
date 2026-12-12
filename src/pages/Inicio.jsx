@@ -55,25 +55,31 @@ export default function Inicio() {
   if (!productos.length) pendientes.push('Tus productos y materiales en Inventario')
   if (!activos) pendientes.push('Tus máquinas en Activos')
   const diasRespaldo = config.ultimoRespaldo ? (Date.now() - new Date(config.ultimoRespaldo)) / 864e5 : null
+  const tasaVigente = tasa?.fecha === hoy()
+  const acciones = [
+    porCobrar > .005 && { titulo: 'Cobros pendientes', detalle: `${usd(porCobrar)} por cobrar · aún no es efectivo disponible`, ruta: '/cuentas-por-cobrar', boton: 'Ver cobros' },
+    facturasVencidas.length > 0 && { titulo: 'Facturas vencidas', detalle: `${facturasVencidas.length} · ${usd(facturasVencidas.reduce((s, f) => s + f.saldo, 0))}`, ruta: '/proveedores', boton: 'Revisar facturas' },
+    bajos.length > 0 && { titulo: 'Stock bajo', detalle: `${bajos.length} ${bajos.length === 1 ? 'artículo' : 'artículos'} bajo mínimo`, ruta: '/inventario', boton: 'Ver inventario' },
+    margenesBajos.length > 0 && { titulo: 'Precios por revisar', detalle: `${margenesBajos.length} ${margenesBajos.length === 1 ? 'precio' : 'precios'} bajo el margen objetivo al costo de reposición`, ruta: '/tesoreria', boton: 'Revisar precios' },
+  ].filter(Boolean)
 
   return (
     <>
       <div className="bienvenida">
         <div>
-          <h1>Hola, bienvenida a Atelune</h1>
+          <h1>Hola, estás en Atelune</h1>
           <p>Resumen de hoy, {fecha(hoy())}</p>
+          <Link className={'tasa-cabecera' + (tasaVigente ? '' : ' falta')} to="/tasas">
+            {tasaVigente ? `Tasa de hoy: ${num(tasa.tasa, 2)} Bs/$` : tasa ? `Tasa sin actualizar · última: ${fecha(tasa.fecha)}` : 'Falta cargar la tasa de hoy'} →
+          </Link>
         </div>
         <Link className="boton" to="/cotizaciones">Nueva cotización →</Link>
       </div>
 
-      <div className="tarjeta"><div className="encabezado"><h2>Acciones de hoy</h2><Link to="/tesoreria">Revisar tesorería →</Link></div>
-        <ul>
-          <li><Link to="/pedidos">{usd(porCobrar)} pendiente por cobrar</Link>; es una cuenta por cobrar, no efectivo disponible.</li>
-          <li><Link to="/gastos">{facturasVencidas.length} factura(s) de proveedor vencida(s)</Link>{facturasVencidas.length > 0 && ` · ${usd(facturasVencidas.reduce((s,f) => s + f.saldo,0))}`}.</li>
-          <li><Link to="/inventario">{bajos.length} artículo(s) bajo mínimo</Link>.</li>
-          <li><Link to="/tesoreria">Conciliar saldos y revisar dinero libre para reposición</Link>.</li>
-          <li><Link to="/tesoreria">{margenesBajos.length} precio(s) de reventa bajo el margen objetivo al costo de reposición</Link>.</li>
-        </ul>
+      <div className="tarjeta"><h2>Acciones de hoy</h2>
+        {acciones.length ? <div className="grid g2 acciones-hoy">{acciones.map(a => <div className="accion-hoy" key={a.titulo}>
+          <strong>{a.titulo}</strong><p>{a.detalle}</p><Link className="boton sec mini" to={a.ruta}>{a.boton} →</Link>
+        </div>)}</div> : <p className="muted">No hay alertas pendientes. <Link to="/tesoreria">Ver tesorería →</Link></p>}
       </div>
       <div className="tarjeta"><div className="encabezado"><h2>Próximos cobros y pagos</h2><Link to="/tesoreria">Ver tesorería →</Link></div>
         <p className="ayuda">Los cobros aparecen con la fecha acordada en el pedido. Los saldos sin fecha se muestran aparte; los importes pendientes no son efectivo.</p>
@@ -86,7 +92,6 @@ export default function Inicio() {
       </div>
 
       <div className="grid g4">
-        <div className="tarjeta kpi"><Icono d="M4 8h14l-3-3M20 16H6l3 3" tono="amarillo" /><div className="etiqueta">Tasa del día</div><div className="valor">{tasa ? num(tasa.tasa, 2) : '—'}</div><div className="desglose">{tasa ? `Bs/$ · ${fecha(tasa.fecha)}` : 'sin cargar'}</div></div>
         <div className="tarjeta kpi"><Icono d="M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10" tono="cian" /><div className="etiqueta">Pedidos pendientes</div><div className="valor">{activosPed.length}</div><div className="desglose">{delMes.length} cotizaciones este mes · {aprobadasMes.length} aprobadas</div></div>
         <div className="tarjeta kpi"><Icono d="M3 6h18v12H3zM3 10h18M7 15h4" tono="magenta" /><div className="etiqueta">Por cobrar</div><div className="valor">{usd(porCobrar)}</div><div className="desglose">saldos de pedidos</div></div>
         <div className="tarjeta kpi"><Icono d="M4 7h16v13H4zM4 7l2-4h12l2 4M9 12h6" /><div className="etiqueta">Valor del inventario</div><div className="valor">{usd(valorInv)}</div><div className="desglose">{productos.length} productos</div></div>
