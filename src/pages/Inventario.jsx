@@ -1,7 +1,7 @@
 import EditorRecortes from '../components/EditorRecortes.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, anotarAuditoria, registrarMovimiento, registrarCompra, registrarTrasladoInventario, registrarConteoInventario,
+import { db, anotarAuditoria, cambiarArchivoProducto, registrarMovimiento, registrarCompra, registrarTrasladoInventario, registrarConteoInventario,
   corregirMovimientoInventario, corregirCantidadMovimiento, resolverReclamoMerma, clasificarDeterioro, TIPOS_PRODUCTO, UNIDADES } from '../db.js'
 import { Campo, Modal, Selector, SelectorPago, useConfig } from '../components/ui.jsx'
 import { n } from '../lib/calc.js'
@@ -31,6 +31,7 @@ export default function Inventario() {
   const [scan, setScan] = useState('')
   const [tipo, setTipo] = useState('')
   const [soloBajo, setSoloBajo] = useState(false)
+  const [mostrarArchivados, setMostrarArchivados] = useState(false)
   const [editando, setEditando] = useState(null)
   const [moviendo, setMoviendo] = useState(null)
   const [kardex, setKardex] = useState(null)
@@ -46,6 +47,7 @@ export default function Inventario() {
   const lineas = config.lineas || []
   const filtrados = productos.filter(
     (p) =>
+      (!!p.archivado === mostrarArchivados) &&
       (!buscar || (p.nombre + ' ' + (p.codigo || '')).toLowerCase().includes(buscar.toLowerCase())) &&
       (!tipo || p.tipo === tipo) &&
       (!soloBajo || bajoStock(p)),
@@ -62,8 +64,8 @@ export default function Inventario() {
         </div>
         <div className="acciones">
           <button className="sec" onClick={() => setRecortes(true)}>Transformación y recuperación</button>
-          <button className="sec" onClick={() => setComprando(true)} disabled={!productos.length}>Registrar compra</button>
-          <button className="sec" onClick={() => setContando(true)} disabled={!productos.length}>Conteo físico</button>
+          <button className="sec" onClick={() => setComprando(true)} disabled={!productos.some(p => !p.archivado)}>Registrar compra</button>
+          <button className="sec" onClick={() => setContando(true)} disabled={!productos.some(p => !p.archivado)}>Conteo físico</button>
           <button onClick={() => setEditando({ tipo: 'materia_prima', unidadCompra: 'unidad', unidadUso: 'unidad', factor: 1 })}>+ Nuevo producto</button>
         </div>
       </div>
@@ -82,6 +84,7 @@ export default function Inventario() {
             <label>&nbsp;</label>
             <button className={soloBajo ? '' : 'sec'} onClick={() => setSoloBajo(!soloBajo)}>Solo stock bajo</button>
           </div>
+          <div className="campo auto"><label>&nbsp;</label><button className={mostrarArchivados ? '' : 'sec'} onClick={() => setMostrarArchivados(!mostrarArchivados)}>{mostrarArchivados ? 'Ver activos' : `Archivados (${productos.filter(p => p.archivado).length})`}</button></div>
         </div>
         <div className="acciones">
           <button className="sec mini" onClick={() => setCostos(!costos)}>Historial de costos</button>
@@ -114,17 +117,17 @@ export default function Inventario() {
                   <td className="num">{usd(Math.max(0, n(p.stock)) * n(p.costoPromedio))}</td>
                   <td className="num">
                     <div className="acciones" style={{ justifyContent: 'flex-end' }}>
-                      <button className="mini" onClick={() => setMoviendo({ producto: p, tipo: 'entrada' })}>Movimiento</button>
+                      {!p.archivado && <button className="mini" onClick={() => setMoviendo({ producto: p, tipo: 'entrada' })}>Movimiento</button>}
                       <button className="mini sec" onClick={() => setKardex(p)}>Kardex</button>
-                      <button className="mini sec" onClick={() => setTrasladando(p)}>Trasladar</button>
-                      <button className="mini sec" onClick={() => setClasificando(p)}>Clasificar daño</button>
+                      {!p.archivado && <button className="mini sec" onClick={() => setTrasladando(p)}>Trasladar</button>}
+                      {!p.archivado && <button className="mini sec" onClick={() => setClasificando(p)}>Clasificar daño</button>}
                       <button className="mini sec" onClick={() => setEditando(p)}>Editar</button>
                     </div>
                   </td>
                 </tr>
               ))}
               {!filtrados.length && (
-                <tr><td colSpan={6} className="vacio vacio-inventario">{productos.length ? 'Ningún producto coincide con el filtro.' : 'Aún no hay productos. Crea el primero con «+ Nuevo producto» para registrar una compra.'}</td></tr>
+                <tr><td colSpan={6} className="vacio vacio-inventario">{productos.length ? mostrarArchivados ? 'No hay artículos archivados que coincidan.' : 'Ningún producto coincide con el filtro.' : 'Aún no hay productos. Crea el primero con «+ Nuevo producto» para registrar una compra.'}</td></tr>
               )}
             </tbody>
           </table>
@@ -142,9 +145,9 @@ export default function Inventario() {
       {clasificando && <CalidadForm producto={clasificando} onCerrar={() => setClasificando(null)} />}
       {editando && <ProductoForm inicial={editando} lineas={lineas} onCerrar={() => setEditando(null)} />}
       {moviendo && <MovimientoForm {...moviendo} onCerrar={() => setMoviendo(null)} />}
-      {comprando && <CompraForm productos={productos} config={config} onCerrar={() => setComprando(false)} />}
+      {comprando && <CompraForm productos={productos.filter(p => !p.archivado)} config={config} onCerrar={() => setComprando(false)} />}
       {kardex && <Kardex producto={kardex} onCerrar={() => setKardex(null)} />}
-      {contando && <ConteoForm productos={productos} onCerrar={() => setContando(false)} />}
+      {contando && <ConteoForm productos={productos.filter(p => !p.archivado)} onCerrar={() => setContando(false)} />}
       {trasladando && <TrasladoForm producto={trasladando} onCerrar={() => setTrasladando(null)} />}
       {etiquetas && <Etiquetas productos={filtrados} onCerrar={() => setEtiquetas(false)} />}
       {camara && <EscanerCamara onCodigo={codigo => { setCamara(false); const p = productos.find(x => String(x.codigo || '').toLowerCase() === codigo.toLowerCase())
@@ -192,17 +195,11 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
     onCerrar()
   }
 
-  async function eliminar() {
-    const movs = await db.movimientos.where('productoId').equals(p.id).count()
-    const apartados = (await db.config.get('general'))?.apartadosReventa || []
-    if (apartados.some(a => a.estado === 'activo' && a.items.some(it => Number(it.productoId) === p.id)))
-      return alert('Libera o vende el apartado antes de eliminar este artículo.')
-    if (!confirm(`¿Eliminar «${p.nombre}»${movs ? ` y sus ${movs} movimientos` : ''}? No se puede deshacer.`)) return
-    await db.transaction('rw', db.productos, db.movimientos, async () => {
-      await db.movimientos.where('productoId').equals(p.id).delete()
-      await db.productos.delete(p.id)
-    })
-    onCerrar()
+  async function archivar() {
+    const accion = p.archivado ? 'reactivar' : 'archivar'
+    if (!confirm(`¿${accion === 'archivar' ? 'Archivar' : 'Reactivar'} «${p.nombre}»? El historial y el stock se conservarán.`)) return
+    try { await cambiarArchivoProducto(p.id, !p.archivado); onCerrar() }
+    catch (error) { alert(error.message) }
   }
 
   return (
@@ -245,7 +242,7 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
       )}
       <Campo label="Notas" tipo="textarea" valor={p.notas} onCambio={(v) => set('notas', v)} placeholder="Proveedor habitual, medidas, color…" />
       <div className="modal-pie">
-        {!nuevo && <button className="peligro" onClick={eliminar} style={{ marginRight: 'auto' }}>Eliminar</button>}
+        {!nuevo && <button className={p.archivado ? 'sec' : 'peligro'} onClick={archivar} style={{ marginRight: 'auto' }}>{p.archivado ? 'Reactivar' : 'Archivar'}</button>}
         <button className="sec" onClick={onCerrar}>Cancelar</button>
         <button onClick={guardar}>Guardar</button>
       </div>
@@ -550,7 +547,7 @@ function CompraForm({ productos, config, onCerrar }) {
           return (
             <div className="fila" key={i}>
               <Selector label="Producto" valor={l.productoId} onCambio={(v) => setLinea(i, 'productoId', v)} vacio="Elegir…"
-                opciones={productos.map((x) => ({ value: x.id, label: x.nombre }))} />
+                opciones={productos.filter(x => !x.archivado || x.id === Number(l.productoId)).map((x) => ({ value: x.id, label: x.nombre + (x.archivado ? ' (archivado)' : '') }))} />
               <Campo className="angosto" label="Cantidad" tipo="number" valor={l.cantidad} onCambio={(v) => setLinea(i, 'cantidad', v)} />
               <Selector className="angosto" label="Unidad" valor={l.unidad} onCambio={(v) => setLinea(i, 'unidad', v)}
                 opciones={p && (n(p.factor) || 1) !== 1 ? [{ value: 'compra', label: p.unidadCompra }, { value: 'uso', label: p.unidadUso }] : [{ value: 'compra', label: p?.unidadUso ?? '—' }]} />

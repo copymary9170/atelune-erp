@@ -15,6 +15,7 @@ export function calcularCarritoReventa(items, productos, margenPct, aplicarIva =
     const id = Number(item.productoId)
     const producto = productos.find(p => p.id === id)
     if (!producto) throw new Error('Selecciona un artículo de Inventario en cada renglón.')
+    if (producto.archivado) throw new Error(`«${producto.nombre}» está archivado. Reactívalo en Inventario para venderlo.`)
     if (vistos.has(id)) throw new Error('Agrupa cada artículo en un solo renglón.')
     vistos.add(id)
     const base = prepararVentaInventario(producto, item.cantidad, item.unidadVenta, margenPct)

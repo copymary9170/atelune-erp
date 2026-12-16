@@ -135,7 +135,7 @@ export default function Reventa() {
           <div className="fila">
             <Selector label="Artículo de Inventario" valor={item.productoId} vacio="Elegir artículo"
               onCambio={v => cambiarItem(i, { productoId: v, unidadVenta: 'uso' })}
-              opciones={productos.filter(x => !buscar || x.nombre.toLocaleLowerCase().includes(buscar.toLocaleLowerCase()) || String(x.id) === String(item.productoId)).map(x => ({ value:x.id, label:`${x.nombre} · ${num(x.stock)} ${x.unidadUso} disponibles` }))} />
+              opciones={productos.filter(x => !x.archivado && (!buscar || x.nombre.toLocaleLowerCase().includes(buscar.toLocaleLowerCase()) || String(x.id) === String(item.productoId))).map(x => ({ value:x.id, label:`${x.nombre} · ${num(x.stock)} ${x.unidadUso} disponibles` }))} />
             {p && <Selector label="Vender por" valor={item.unidadVenta} onCambio={v => cambiarItem(i, { unidadVenta: v })}
               opciones={[{ value:'uso', label:p.unidadUso || 'unidad' },
                 ...(Number(p.factor) > 1 ? [{ value:'compra', label:p.unidadCompra || 'paquete' }] : [])]} />}

@@ -234,11 +234,29 @@ export async function tasaVigente(tipo = 'bcv_usd', fechaMax = '9999-12-31') {
 
 // ---------- Inventario ----------
 
+export async function cambiarArchivoProducto(productoId, archivar) {
+  return db.transaction('rw', db.productos, db.config, db.auditoria, async () => {
+    const producto = await db.productos.get(Number(productoId))
+    if (!producto) throw new Error('Producto no encontrado.')
+    if (archivar) {
+      const apartados = (await getConfig()).apartadosReventa || []
+      if (apartados.some(a => a.estado === 'activo' && a.items?.some(it => Number(it.productoId) === producto.id)))
+        throw new Error('Libera o vende los apartados activos antes de archivar este artículo.')
+    }
+    if (!!producto.archivado === !!archivar) return
+    await db.productos.update(producto.id, { archivado:!!archivar, archivadoEn:archivar ? new Date().toISOString() : null })
+    await anotarAuditoria({ tipo:archivar ? 'producto_archivado' : 'producto_reactivado', referencia:producto.id,
+      anterior:{ archivado:!!producto.archivado }, nuevo:{ archivado:!!archivar } })
+  })
+}
+
 export async function registrarMovimiento({ productoId, tipo, cantidad, costoUnitario, fecha, referencia, nota, pedidoId, proveedorId, pagadoCon, origen, tasa, tasaDetalle, compra, apartadoId, ubicacionOrigen, ubicacionDestino, conteoId, correccionDe, loteCompraId, causaMerma, reclamoEstado, registradoEn = new Date().toISOString() }) {
   if (fecha != null) validarFechaOperacion(fecha)
   return db.transaction('rw', db.productos, db.movimientos, db.config, db.auditoria, async () => {
     const p = await db.productos.get(productoId)
     if (!p) throw new Error('Producto no encontrado')
+    if (p.archivado && tipo === 'entrada' && origen !== 'reversion_consumo')
+      throw new Error(`«${p.nombre}» está archivado. Reactívalo para registrar una compra.`)
     let costoLoteUnitario = null
     if (tipo === 'merma' && loteCompraId) {
       const entradas = await db.movimientos.where('productoId').equals(productoId).toArray()

@@ -36,3 +36,8 @@ test('avisa si la promoción pierde dinero y rechaza duplicados y stock insufici
     { productoId: 1, cantidad: 3, unidadVenta: 'compra' },
   ], productos, 40), /stock/)
 })
+
+test('un producto archivado conserva su costo pero no puede venderse', () => {
+  assert.throws(() => calcularCarritoReventa([{ productoId:1, cantidad:1, unidadVenta:'uso' }],
+    [{ ...productos[0], archivado:true }], 40), /archivado/)
+})
