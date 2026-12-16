@@ -51,7 +51,7 @@ export default function Mostrador() {
       <Link className="boton sec" to="/plantillas">Configurar servicios</Link></div>
     {!pedidoId ? <div className="tarjeta">
       <div className="fila"><Selector label="Producto de Inventario" valor={productoId} vacio="Elige un producto" onCambio={setProductoId}
-        opciones={(productos || []).map(p => ({value:String(p.id),label:p.nombre}))} />
+        opciones={(productos || []).filter(p => !p.archivado).map(p => ({value:String(p.id),label:p.nombre}))} />
         <button className="sec" disabled={!productoId} onClick={() => {
           if (items.some(x => x.tipo === 'producto' && Number(x.productoId) === Number(productoId))) return setError('Ese producto ya está en el carrito; cambia su cantidad.')
           setItems(xs => [...xs,{tipo:'producto',productoId:Number(productoId),cantidad:1,unidadVenta:'uso'}]);setProductoId('');setError('')

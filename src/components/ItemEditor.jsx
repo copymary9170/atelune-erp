@@ -39,7 +39,7 @@ export default function ItemEditor({ item, onCambio, productos, activos, config,
           return (
             <div className="fila" key={i}>
               <Selector valor={m.productoId} onCambio={(v) => setSub('materiales', i, 'productoId', Number(v))} vacio="Elegir del inventario…"
-                opciones={productos.map((x) => ({ value: x.id, label: `${x.nombre} (${x.unidadUso})` }))} />
+                opciones={productos.filter(x => !x.archivado || x.id === Number(m.productoId)).map((x) => ({ value: x.id, label: `${x.nombre} (${x.unidadUso})${x.archivado ? ' · archivado' : ''}` }))} />
               <Campo className="angosto" tipo="number" valor={m.cantidad} onCambio={(v) => setSub('materiales', i, 'cantidad', v)} placeholder={p?.unidadUso || 'cant.'} />
               <div className="campo auto desglose" style={{ width: 90, textAlign: 'right' }}>{p ? usd(n(m.cantidad) * n(p.costoPromedio)) : ''}</div>
               <div className="campo auto"><button className="peligro mini" onClick={() => quitar('materiales', i)}>×</button></div>
