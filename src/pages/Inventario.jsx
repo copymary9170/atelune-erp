@@ -13,6 +13,7 @@ import TasaOperacion from '../components/TasaOperacion.jsx'
 import { usd, bs, num, fecha, hoy } from '../lib/format.js'
 import { reservasProducto, existenciasUbicadas, diagnosticarInventario, UBICACION_BASE, CALIDAD_REVISAR, CALIDAD_REBAJA, stockVentaNormal } from '../lib/control-inventario.js'
 import { codigo39 } from '../lib/codigo-barras.js'
+import { disponibilidadMaterial } from '../lib/reservas-materiales.js'
 
 const opcionesTipo = Object.entries(TIPOS_PRODUCTO).map(([value, label]) => ({ value, label }))
 const opcionesUnidad = UNIDADES.map((u) => ({ value: u, label: u }))
@@ -43,6 +44,7 @@ export default function Inventario() {
   const [diagnosticos, setDiagnosticos] = useState(false)
   const [camara, setCamara] = useState(false)
   const movimientos = useLiveQuery(() => db.movimientos.toArray(), [], [])
+  const pedidos = useLiveQuery(() => db.pedidos.toArray(), [], [])
 
   const lineas = config.lineas || []
   const filtrados = productos.filter(
@@ -112,6 +114,7 @@ export default function Inventario() {
                     {(() => { const reservado = reservasProducto(config.apartadosReventa, p.id, null, n(p.factor) || 1)
                       return reservado > 0 && <div className="desglose">{num(reservado)} apartadas · {num(n(p.stock) - reservado)} libres</div> })()}
                     <div className="desglose">{Object.entries(existenciasUbicadas(p)).filter(([,q]) => q > 0).map(([l,q]) => `${l}: ${num(q)}`).join(' · ')}</div>
+                    {!p.archivado && (() => { const d = disponibilidadMaterial(p, pedidos, config); return <div className={d.libre < 1 && d.comprometido > 0 ? 'pendiente' : 'desglose'}>Libre: {num(d.libre)} · pedidos: {num(d.comprometido)} · apartados: {num(d.apartado)}</div> })()}
                   </td>
                   <td className="num">{n(p.costoPromedio) ? usd(p.costoPromedio) : <span className="pendiente">sin costo</span>}</td>
                   <td className="num">{usd(Math.max(0, n(p.stock)) * n(p.costoPromedio))}</td>
