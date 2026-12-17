@@ -10,6 +10,7 @@ import TasaOperacion from '../components/TasaOperacion.jsx'
 import { useDatosCalculo } from './Plantillas.jsx'
 import { ESTADOS, codigo } from './Cotizaciones.jsx'
 import { calcularCotizacion, avisosCotizacion, faltantesDeCosto, tarifaInvalida } from '../lib/calc.js'
+import { faltantesParaPedido } from '../lib/reservas-materiales.js'
 import { usd, bs, pct, num } from '../lib/format.js'
 import { TIPOS_TASA } from '../lib/tasas-multiples.js'
 import { itemDesdePlantilla, itemVacio, resumenCalculo } from '../lib/cotizaciones.js'
@@ -22,6 +23,7 @@ export default function CotizacionEditor() {
   const datos = useDatosCalculo()
   const clientes = useLiveQuery(() => db.clientes.orderBy('nombre').toArray(), [], [])
   const pedido = useLiveQuery(() => db.pedidos.where('cotizacionId').equals(Number(id)).first(), [id])
+  const pedidosActivos = useLiveQuery(() => db.pedidos.toArray(), [], [])
   const [c, setC] = useState(null)
   const etiquetaTasa = TIPOS_TASA[c?.tasaDetalle?.tipo]?.nombre
   const [abierto, setAbierto] = useState(0)
@@ -32,6 +34,7 @@ export default function CotizacionEditor() {
   const r = useMemo(() => (c ? calcularCotizacion(c, datos) : null), [c, datos])
   const avisos = useMemo(() => (c ? avisosCotizacion(c, datos) : []), [c, datos])
   const faltantes = useMemo(() => (c ? faltantesDeCosto(c, datos) : []), [c, datos])
+  const faltantesStock = useMemo(() => c ? faltantesParaPedido(c.items, datos.productos, pedidosActivos, datos.config) : [], [c, datos, pedidosActivos])
   const escalasConError = c?.items?.some(it => escalasInvalidas(it.escalasCantidad || [])) ?? false
 
   // Al navegar desde una cotización a su duplicado, no mostrar ni guardar
@@ -86,8 +89,10 @@ export default function CotizacionEditor() {
       ? `ATENCIÓN: el costo está INCOMPLETO (${faltantes.join('; ')}). El pedido quedará marcado como «costo incompleto» y su utilidad será provisional hasta completar esos datos.\n\n`
       : ''
     if (!confirm(aviso + 'Se creará un pedido con estos trabajos y precios, y la cotización quedará como aprobada. ¿Continuar?')) return
-    const pid = await crearPedidoDesdeCotizacion(c.id)
-    navigate('/pedidos/' + pid)
+    try {
+      const pid = await crearPedidoDesdeCotizacion(c.id)
+      navigate('/pedidos/' + pid)
+    } catch (error) { setAviso(error.message) }
   }
 
   function elegirCliente(v) {
@@ -144,6 +149,9 @@ export default function CotizacionEditor() {
 
       {escalasConError && <p className="pendiente" role="alert">Corrige los descuentos por cantidad. No se podrá guardar ni convertir el pedido hasta que los escalones sean válidos.</p>}
       <Avisos lista={avisos} titulo="Para que el precio sea exacto, completa:" />
+      {!!faltantesStock.length && !pedido && <div className="avisos" role="alert"><strong>Falta stock libre para aprobar esta cotización:</strong>
+        <ul>{faltantesStock.map(f => <li key={f.productoId}>{f.nombre}: requiere {num(f.requerido)}, hay {num(f.libre)} libres</li>)}</ul>
+        <p>Registra la compra o ajusta los materiales antes de convertirla en pedido.</p></div>}
 
       {c.items.map((it, i) => {
         const rr = r.renglones[i]

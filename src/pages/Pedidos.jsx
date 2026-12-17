@@ -18,6 +18,7 @@ import { usd, bs, num, fecha, hoy } from '../lib/format.js'
 import { TIPOS_TASA } from '../lib/tasas-multiples.js'
 import { equivalenteBs } from '../lib/pagos.js'
 import { resumenSaldoPedido } from '../lib/cuentas-cobrar.js'
+import { disponibilidadMaterial } from '../lib/reservas-materiales.js'
 
 const FLUJO = ['aprobado', 'en_diseno', 'en_produccion', 'listo', 'entregado']
 const claseEstado = (e) => (e === 'entregado' ? ' ok' : e === 'cancelado' ? ' bajo' : ['en_diseno', 'en_produccion'].includes(e) ? ' proceso' : ' neutro')
@@ -92,6 +93,7 @@ export function PedidoDetalle() {
   const navigate = useNavigate()
   const p = useLiveQuery(() => db.pedidos.get(Number(id)).then((x) => x ?? null), [id])
   const productos = useLiveQuery(() => db.productos.toArray(), [], [])
+  const todosPedidos = useLiveQuery(() => db.pedidos.toArray(), [], [])
   const clienteFiscal = useLiveQuery(() => p?.clienteId ? db.clientes.get(p.clienteId) : null, [p?.clienteId])
   const movimientosPedido = useLiveQuery(() => db.movimientos.where('pedidoId').equals(Number(id)).toArray(), [id])
   const gastosPedido = useLiveQuery(() => db.gastos.filter(g => g.pedidoId === Number(id) && g.tipo === 'gasto').toArray(), [id], [])
@@ -207,16 +209,17 @@ export function PedidoDetalle() {
               <tr className="desglose"><td>Costo estimado · ganancia estimada</td><td className="num">{usd(p.costoTotal)} · {usd(p.ganancia)}</td></tr>
             </tbody>
           </table>
-          <h3 style={{ marginTop: 18 }}>Materiales {p.inventarioDescontado ? <span className="etiqueta-tipo ok">descontados del inventario</span> : <span className="etiqueta-tipo">se descuentan al pasar a producción</span>}</h3>
+          <h3 style={{ marginTop: 18 }}>Materiales {p.inventarioDescontado ? <span className="etiqueta-tipo ok">descontados del inventario</span> : <span className="etiqueta-tipo">reservados; se descuentan al pasar a producción</span>}</h3>
           <table className="desglose"><tbody>
             {consumo.map((c) => {
               const pr = productos.find((x) => x.id === c.productoId)
-              const falta = pr && !p.inventarioDescontado && n(pr.stock) < c.cantidad
+              const libreAjeno = pr && disponibilidadMaterial(pr, todosPedidos, config, p.id).libre
+              const falta = !p.inventarioDescontado && (pr ? libreAjeno + 1e-9 < c.cantidad : true)
               return (
                 <tr key={c.productoId}>
                   <td>{pr?.nombre ?? 'Producto eliminado'}</td>
                   <td className="num">{num(c.cantidad)} {pr?.unidadUso}</td>
-                  <td className="num">{falta ? <span className="pendiente">stock: {num(pr.stock)}</span> : ''}</td>
+                  <td className="num">{falta ? <span className="pendiente">Faltan {num(c.cantidad - (libreAjeno || 0))} · libre {num(libreAjeno || 0)}</span> : ''}</td>
                 </tr>
               )
             })}

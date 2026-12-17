@@ -12,6 +12,7 @@ import { sugerirPrecioDetal } from './lib/precio-detal.js'
 import { calcularCarritoReventa } from './lib/carrito-reventa.js'
 import { calcularMostrador } from './lib/mostrador.js'
 import { reservasProducto, proyectarUbicaciones, existenciasUbicadas, stockVentaNormal, UBICACIONES_CALIDAD } from './lib/control-inventario.js'
+import { reservasPedidos, faltantesParaPedido } from './lib/reservas-materiales.js'
 import { calcularConversion, libroTesoreria } from './lib/tesoreria.js'
 import { facturasPorPagar } from './lib/proveedores-facturas.js'
 import { revisarRespaldo } from './lib/revisar-respaldo.js'
@@ -252,10 +253,10 @@ export async function cambiarArchivoProducto(productoId, archivar) {
 
 export async function registrarMovimiento({ productoId, tipo, cantidad, costoUnitario, fecha, referencia, nota, pedidoId, proveedorId, pagadoCon, origen, tasa, tasaDetalle, compra, apartadoId, ubicacionOrigen, ubicacionDestino, conteoId, correccionDe, loteCompraId, causaMerma, reclamoEstado, registradoEn = new Date().toISOString() }) {
   if (fecha != null) validarFechaOperacion(fecha)
-  return db.transaction('rw', db.productos, db.movimientos, db.config, db.auditoria, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.config, db.pedidos, db.auditoria, async () => {
     const p = await db.productos.get(productoId)
     if (!p) throw new Error('Producto no encontrado')
-    if (p.archivado && tipo === 'entrada' && origen !== 'reversion_consumo')
+    if (p.archivado && tipo === 'entrada' && !['reversion_consumo', 'devolucion_reventa'].includes(origen))
       throw new Error(`«${p.nombre}» está archivado. Reactívalo para registrar una compra.`)
     let costoLoteUnitario = null
     if (tipo === 'merma' && loteCompraId) {
@@ -271,8 +272,11 @@ export async function registrarMovimiento({ productoId, tipo, cantidad, costoUni
     const r = aplicarMovimiento(p, { tipo, cantidad, costoUnitario })
     const c = await getConfig()
     const reservadas = reservasProducto(c.apartadosReventa, productoId, apartadoId, Number(p.factor) || 1)
-    if (r.stock + 1e-9 < reservadas) throw new Error('Este movimiento usaría unidades apartadas para otros clientes.')
     const existenciasPorUbicacion = proyectarUbicaciones(p, { tipo, cantidad, ubicacionOrigen, ubicacionDestino })
+    const comprometidas = reservasPedidos(await db.pedidos.toArray(), c,
+      origen === 'consumo_produccion' ? pedidoId : null).get(productoId) || 0
+    if (stockVentaNormal({ ...p, stock:r.stock, existenciasPorUbicacion }) + 1e-9 < reservadas + comprometidas)
+      throw new Error(`Este movimiento usaría unidades apartadas o comprometidas para pedidos de «${p.nombre}».`)
     const montoBs = compra ? compra.equivalenteBs : tipo === 'entrada'
       ? congelarConversion(Number(cantidad) * Number(costoUnitario), tasa, pagadoCon) : null
     await db.productos.update(productoId, { stock: r.stock, costoPromedio: r.costoPromedio, existenciasPorUbicacion })
@@ -306,7 +310,7 @@ export async function registrarMovimiento({ productoId, tipo, cantidad, costoUni
 /** Una sola resolución por merma, con contrapartida física o financiera verificable. */
 export async function resolverReclamoMerma({ movimientoId, resultado, cantidad, monto, metodo, montoBs, fecha, referencia }) {
   validarFechaOperacion(fecha)
-  return db.transaction('rw', db.productos, db.movimientos, db.gastos, db.config, db.auditoria, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.gastos, db.config, db.pedidos, db.auditoria, async () => {
     const m = await db.movimientos.get(Number(movimientoId))
     if (!m || m.tipo !== 'merma' || !['pendiente','aceptado'].includes(m.reclamoEstado) || m.reclamoResolucion)
       throw new Error('Selecciona una merma con reclamo abierto.')
@@ -382,7 +386,7 @@ export async function clasificarDeterioro({ productoId, origen, destino, cantida
   const v = Number(valorRecuperable)
   if (valorRecuperable !== '' && valorRecuperable != null && (!Number.isFinite(v) || v < 0))
     throw new Error('El valor recuperable debe ser no negativo.')
-  return db.transaction('rw', db.productos, db.movimientos, db.config, db.auditoria, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.config, db.pedidos, db.auditoria, async () => {
     const producto = await db.productos.get(Number(productoId))
     if (!producto) throw new Error('Producto no encontrado.')
     const c = await getConfig()
@@ -407,7 +411,7 @@ export async function registrarConteoInventario({ lineas, fecha, motivo }) {
       new Set(lineas.map(l => Number(l.productoId))).size !== lineas.length)
     throw new Error('Indica motivo y artículos distintos para el conteo.')
   const conteoId = crypto.randomUUID()
-  return db.transaction('rw', db.productos, db.movimientos, db.config, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.config, db.pedidos, db.auditoria, async () => {
     // Validar el lote entero antes de escribir cualquier diferencia.
     for (const l of lineas) {
       if (!Number.isFinite(Number(l.contado)) || l.contado === '' || Number(l.contado) < 0)
@@ -448,7 +452,7 @@ export async function corregirCantidadMovimiento({ movimientoId, cantidadCorrect
   const nueva = Number(cantidadCorrecta)
   if (!Number.isFinite(nueva) || nueva < 0 || cantidadCorrecta === '' || !String(motivo || '').trim())
     throw new Error('Indica la cantidad correcta y el motivo.')
-  return db.transaction('rw', db.productos, db.movimientos, db.config, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.config, db.pedidos, db.auditoria, async () => {
     const m = await db.movimientos.get(Number(movimientoId))
     if (!m || !['entrada', 'salida', 'merma'].includes(m.tipo) || m.pedidoId || m.correccionCantidad)
       throw new Error('Este movimiento ya se corrigió o pertenece a un pedido. Revisa el pedido antes de ajustar.')
@@ -851,6 +855,8 @@ export async function crearPedidoDesdeCotizacion(cotId) {
     if (existente) return existente.id
     const config = await getConfig()
     const datosCalc = { productos: await db.productos.toArray(), activos: await db.activos.toArray(), config }
+    const faltan = faltantesParaPedido(cot.items, datosCalc.productos, await db.pedidos.toArray(), config)
+    if (faltan.length) throw new Error(`Falta stock libre para aprobar: ${faltan.map(f => `${f.nombre} (${f.requerido} requeridas, ${f.libre} libres)`).join('; ')}.`)
     const calc = calcularCotizacion(cot, datosCalc)
     if (calc.ivaError) throw new Error(calc.ivaError)
     const ultimo = await db.pedidos.orderBy('numero').last()
@@ -894,7 +900,7 @@ export async function crearPedidoDesdeCotizacion(cotId) {
 
 /** Cambia el estado de un pedido y mueve el inventario cuando corresponde. */
 export async function cambiarEstadoPedido(id, estado, { devolverInventario = false } = {}) {
-  return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.config, async () => {
+  return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.config, db.auditoria, async () => {
     const p = await db.pedidos.get(id)
     if (!p) throw new Error('Pedido no encontrado')
     if (!Object.hasOwn(ESTADOS_PEDIDO, estado)) throw new Error('Estado de pedido inválido')
@@ -997,7 +1003,7 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
     delivery, reparto, monedaFactura, pagadoCon, monedaPago, tasa })
   const detalle = detalleTasaOperacion(tasa, fecha, tasaDetalle)
   const facturaId = crypto.randomUUID()
-  return db.transaction('rw', db.productos, db.movimientos, db.proveedores, db.config, db.auditoria, async () => {
+  return db.transaction('rw', db.productos, db.movimientos, db.proveedores, db.config, db.pedidos, db.auditoria, async () => {
     const proveedorDocumento = proveedorId ? await db.proveedores.get(Number(proveedorId)) : null
     if (documentoExterno?.tipo === 'factura' && !proveedorDocumento) throw new Error('El proveedor ya no existe.')
     for (const [i, l] of lineas.entries()) {
@@ -1052,7 +1058,7 @@ export async function registrarVentaReventa({ items, productoId, cantidad, unida
   validarFechaOperacion(fecha)
   if (!Number.isFinite(Number(tasa)) || !(Number(tasa) > 0))
     throw new Error('Selecciona una tasa válida para mostrar el precio en bolívares.')
-  return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.config, async () => {
+  return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.config, db.auditoria, async () => {
     const config = await getConfig()
     const articulos = items?.length ? items : [{ productoId, cantidad, unidadVenta }]
     const productos = await db.productos.toArray()
@@ -1158,7 +1164,7 @@ export async function liberarApartadoReventa(id) {
 /** Devuelve una cantidad de una línea; el reembolso de pagos cobrados se registra en la misma operación. */
 export async function registrarDevolucionReventa({ pedidoId, indice, cantidad, recuperable, fecha, metodo, importeReembolsoBs }) {
   validarFechaOperacion(fecha)
-  return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.cobrosPendientes, db.config, async () => {
+  return db.transaction('rw', db.pedidos, db.productos, db.movimientos, db.cobrosPendientes, db.config, db.auditoria, async () => {
     const p = await db.pedidos.get(Number(pedidoId))
     if (!p || p.origen !== 'reventa_directa' || p.estado !== 'entregado') throw new Error('Selecciona una venta al detal entregada.')
     if (await db.cobrosPendientes.get(p.id)) throw new Error('Hay un cobro en revisión. Resuélvelo antes de devolver.')
