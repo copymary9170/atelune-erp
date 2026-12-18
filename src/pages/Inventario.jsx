@@ -15,6 +15,8 @@ import { reservasProducto, existenciasUbicadas, diagnosticarInventario, UBICACIO
 import { codigo39 } from '../lib/codigo-barras.js'
 import { disponibilidadMaterial } from '../lib/reservas-materiales.js'
 import { sugerenciasReposicion } from '../lib/reposicion-inventario.js'
+import { opcionesPresentacion, cantidadUso, validarPresentaciones } from '../lib/presentaciones.js'
+import { alertasVencimiento } from '../lib/lotes-inventario.js'
 
 const opcionesTipo = Object.entries(TIPOS_PRODUCTO).map(([value, label]) => ({ value, label }))
 const opcionesUnidad = UNIDADES.map((u) => ({ value: u, label: u }))
@@ -50,12 +52,13 @@ export default function Inventario() {
   const sugeridas = useMemo(() => sugerenciasReposicion(productos, movimientos, pedidos, config, proveedores, hoy()),
     [productos, movimientos, pedidos, config, proveedores])
   const idsBajos = new Set(sugeridas.map(s => s.producto.id))
+  const lotesPorVencer = useMemo(() => alertasVencimiento(movimientos, productos, hoy()), [movimientos, productos])
 
   const lineas = config.lineas || []
   const filtrados = productos.filter(
     (p) =>
       (!!p.archivado === mostrarArchivados) &&
-      (!buscar || (p.nombre + ' ' + (p.codigo || '')).toLowerCase().includes(buscar.toLowerCase())) &&
+      (!buscar || [p.nombre,p.codigo,p.familia,p.variante].filter(Boolean).join(' ').toLowerCase().includes(buscar.toLowerCase())) &&
       (!tipo || p.tipo === tipo) &&
       (!soloBajo || idsBajos.has(p.id)),
   )
@@ -75,6 +78,14 @@ export default function Inventario() {
           <button className="sec" onClick={() => setContando(true)} disabled={!productos.some(p => !p.archivado)}>Conteo físico</button>
           <button onClick={() => setEditando({ tipo: 'materia_prima', unidadCompra: 'unidad', unidadUso: 'unidad', factor: 1 })}>+ Nuevo producto</button>
         </div>
+      </div>
+
+      <div className="tarjeta">
+        <details><summary>Lotes vencidos o por vencer en 30 días ({lotesPorVencer.length})</summary>
+          <p className="ayuda">Las salidas se asignan primero al lote con vencimiento más cercano. Verifica físicamente el lote antes de usarlo o venderlo.</p>
+          {lotesPorVencer.map(l => <p key={l.id} className={l.vencido ? 'pendiente' : 'desglose'}><strong>{l.producto.nombre}</strong> · lote {l.codigo} · {num(l.restante)} {l.producto.unidadUso} · {l.vencido ? 'Venció' : 'Vence'} {fecha(l.venceEn)}</p>)}
+          {!lotesPorVencer.length && <p>No hay lotes con vencimiento próximo registrado.</p>}
+        </details>
       </div>
 
       <div className="tarjeta">
@@ -120,6 +131,7 @@ export default function Inventario() {
                   <td>
                     <strong>{p.nombre}</strong>
                     {p.codigo && <span className="muted"> · {p.codigo}</span>}
+                    {(p.familia || p.variante) && <div className="desglose">{[p.familia,p.variante].filter(Boolean).join(' · ')}</div>}
                     <div className="desglose">{lineas.find((l) => l.id === Number(p.lineaId))?.nombre}</div>
                   </td>
                   <td><span className="etiqueta-tipo">{TIPOS_PRODUCTO[p.tipo]}</span></td>
@@ -185,6 +197,7 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
   async function guardar() {
     if (!p.nombre?.trim()) return alert('Escribe el nombre del producto.')
     if (!(n(p.factor) > 0)) return alert('El factor de conversión debe ser mayor que 0.')
+    try { validarPresentaciones(p.presentacionesCompra) } catch (error) { return alert(error.message) }
     if (p.puntoReorden !== '' && p.puntoReorden != null && (!Number.isFinite(Number(p.puntoReorden)) || Number(p.puntoReorden) < 0)) return alert('El punto de reorden debe ser cero o positivo.')
     if (p.diasObjetivo !== '' && p.diasObjetivo != null && (!Number.isFinite(Number(p.diasObjetivo)) || Number(p.diasObjetivo) <= 0)) return alert('Los días de stock objetivo deben ser mayores que cero.')
     if (p.codigo?.trim()) {
@@ -230,6 +243,10 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
         <Campo className="angosto" label="Código" valor={p.codigo} onCambio={(v) => set('codigo', v)} />
       </div>
       <div className="fila">
+        <Campo label="Familia (opcional)" valor={p.familia || ''} onCambio={v => set('familia', v)} placeholder="Ej.: Cartulina opalina" />
+        <Campo label="Variante (opcional)" valor={p.variante || ''} onCambio={v => set('variante', v)} placeholder="Ej.: Azul · carta · 200 g" />
+      </div>
+      <div className="fila">
         <Selector label="Tipo" valor={p.tipo} onCambio={(v) => set('tipo', v)} opciones={opcionesTipo} />
         <Selector label="Línea de servicio" valor={p.lineaId} onCambio={(v) => set('lineaId', v)} vacio="General"
           opciones={lineas.map((l) => ({ value: l.id, label: l.nombre }))} />
@@ -247,6 +264,14 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
       </div>
       <div className="ayuda" style={{ marginTop: -6, marginBottom: 12 }}>
         Ej.: compras vinil por <em>rollo</em> y usas por <em>cm²</em> → escribe cuántos cm² trae el rollo. El stock y el costo se llevan en la unidad de uso.
+      </div>
+      <div className="subtabla"><h4>Otras presentaciones de compra</h4><p className="ayuda">Ej.: caja de 10 resmas = 5.000 hojas. Indica el total de unidades de uso por presentación.</p>
+        {(p.presentacionesCompra || []).map((x, i) => <div className="fila" key={i}>
+          <Campo label="Presentación" valor={x.nombre} onCambio={v => set('presentacionesCompra', (p.presentacionesCompra || []).map((o, j) => j === i ? {...o,nombre:v} : o))} />
+          <Campo label={`Cantidad de ${p.unidadUso || 'unidades'}`} tipo="number" valor={x.factor} onCambio={v => set('presentacionesCompra', (p.presentacionesCompra || []).map((o, j) => j === i ? {...o,factor:v} : o))} />
+          <button className="sec mini" onClick={() => set('presentacionesCompra', p.presentacionesCompra.filter((_, j) => j !== i))}>Quitar</button>
+        </div>)}
+        <button className="sec mini" onClick={() => set('presentacionesCompra', [...(p.presentacionesCompra || []), {nombre:'',factor:null}])}>+ Presentación</button>
       </div>
       <div className="fila">
         <Campo label={`Stock mínimo (${p.unidadUso})`} tipo="number" valor={p.stockMinimo} onCambio={(v) => set('stockMinimo', v)} />
@@ -277,6 +302,8 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
   const compras = useLiveQuery(() => db.movimientos.where('productoId').equals(p.id).toArray(), [p.id], [])
   const [tipo, setTipo] = useState(tipoInicial)
   const [unidad, setUnidad] = useState('compra')
+  const [loteCodigo, setLoteCodigo] = useState('')
+  const [venceEn, setVenceEn] = useState('')
   const [cantidad, setCantidad] = useState(null)
   const [costoTotal, setCostoTotal] = useState(null)
   const [f, setF] = useState(hoy())
@@ -291,8 +318,7 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
   const [tasaMov, setTasaMov] = useState({ tasa: null, tipoTasa: 'bcv_usd', tasaDetalle: null })
   const config = useConfig()
   const proveedores = useLiveQuery(() => db.proveedores.orderBy('nombre').toArray(), [], [])
-  const factor = n(p.factor) || 1
-  const cantUso = tipo === 'entrada' && unidad === 'compra' ? n(cantidad) * factor : n(cantidad)
+  const cantUso = tipo === 'entrada' ? (() => { try { return cantidadUso(p, cantidad, unidad) } catch { return 0 } })() : n(cantidad)
 
   async function guardar() {
     if (tipo !== 'ajuste' && !(cantUso > 0)) return alert('Escribe una cantidad mayor que 0.')
@@ -311,6 +337,8 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
         pagadoCon: tipo === 'entrada' ? pagadoCon || null : null,
         tasa: tipo === 'entrada' ? tasaMov.tasa : null,
         tasaDetalle: tipo === 'entrada' ? tasaMov.tasaDetalle : null,
+        loteCodigo:tipo === 'entrada' ? loteCodigo.trim() : '', venceEn:tipo === 'entrada' ? venceEn || null : null,
+        presentacion:tipo === 'entrada' ? opcionesPresentacion(p).find(x => x.value === unidad)?.label : null,
       })
       onCerrar()
     } catch (error) {
@@ -327,15 +355,14 @@ function MovimientoForm({ producto: p, tipo: tipoInicial, onCerrar }) {
       </div>
       <div className="fila">
         <Campo label={tipo === 'ajuste' ? `Stock contado (${p.unidadUso})` : 'Cantidad'} tipo="number" valor={cantidad} onCambio={setCantidad} autoFocus />
-        {tipo === 'entrada' && factor !== 1 && (
-          <Selector label="En" valor={unidad} onCambio={setUnidad}
-            opciones={[{ value: 'compra', label: p.unidadCompra }, { value: 'uso', label: p.unidadUso }]} />
-        )}
+        {tipo === 'entrada' && <Selector label="Presentación" valor={unidad} onCambio={setUnidad} opciones={opcionesPresentacion(p)} />}
         {tipo === 'entrada' && <Campo label="Costo total pagado ($)" tipo="number" valor={costoTotal} onCambio={setCostoTotal} />}
       </div>
       {tipo === 'entrada' && cantUso > 0 && costoTotal != null && (
         <p className="ayuda">= {num(cantUso)} {p.unidadUso} a {usd(n(costoTotal) / cantUso)} c/u</p>
       )}
+      {tipo === 'entrada' && <div className="fila"><Campo label="Código de lote (opcional)" valor={loteCodigo} onCambio={setLoteCodigo} />
+        <Campo label="Vence el (opcional)" tipo="date" valor={venceEn} onCambio={setVenceEn} /></div>}
       {tipo === 'merma' && <>
         <Selector label="Compra de origen (si se conoce)" valor={loteCompraId} vacio="No identificada" onCambio={setLoteCompraId}
           opciones={compras.filter(m => m.tipo === 'entrada' && !m.pedidoId).map(m => ({ value:m.id, label:`${m.fecha} · ${m.referencia || 'sin referencia'} · ${num(m.cantidad)} ${p.unidadUso}` }))} />
@@ -430,6 +457,8 @@ function Kardex({ producto: p, onCerrar }) {
                     {m.compra.delivery > 0 && ' · Incluye ' + importe(m.compra.delivery, m.compra.monedaFactura) + ' de delivery'}
                     {m.compra.monedaPago && <div>Pago: {importe(m.compra.importePago, m.compra.monedaPago)} · {m.pagadoCon}</div>}
                   </div>}
+                  {(m.loteCodigo || m.venceEn) && <div className="desglose">Lote: {m.loteCodigo || `entrada #${m.id}`}{m.venceEn && ` · vence ${fecha(m.venceEn)}`}{m.presentacion && ` · presentación ${m.presentacion}`}</div>}
+                  {!!m.lotesConsumidos?.length && <div className="desglose">Lotes asignados: {m.lotesConsumidos.map(x => `#${x.id} (${num(x.cantidad)})`).join(', ')}</div>}
                   {m.tipo === 'entrada' && m.tasa > 0 && <div className="desglose">
                     {bs(m.montoBs ?? equivalenteBs(m.cantidad * m.costoUnitario, m.tasa))} · {num(m.tasa, 4)} Bs/USD
                     {m.compra && m.tasaDetalle && (
@@ -501,7 +530,7 @@ function CompraForm({ productos, config, onCerrar }) {
     setLineas(ls => ls.map((l, j) => j === i ? { ...l, [k]: v } : l))
   }
   const prod = (l) => productos.find((p) => p.id === Number(l.productoId))
-  const cantUso = (l) => { const p = prod(l); return p ? n(l.cantidad) * (l.unidad === 'compra' ? n(p.factor) || 1 : 1) : 0 }
+  const cantUso = (l) => { try { return cantidadUso(prod(l), l.cantidad, l.unidad) } catch { return 0 } }
   const margenProducto = (p) => config.margenReventaPct ?? config.lineas?.find(x => x.id === Number(p?.lineaId))?.margenPct
   const monedaPagoFija = monedaMetodoPago(c.pagadoCon)
   const requiereTasa = c.monedaFactura === 'Bs' || (monedaPagoFija || c.monedaPago) === 'Bs'
@@ -524,7 +553,9 @@ function CompraForm({ productos, config, onCerrar }) {
         ...c,
         proveedorId: c.proveedorId ? Number(c.proveedorId) : null,
         pagadoCon: c.pagadoCon || null,
-        lineas: lineas.map(l => ({ productoId: Number(l.productoId), cantidadUso: cantUso(l), importeFactura: l.costo })),
+        lineas: lineas.map(l => ({ productoId: Number(l.productoId), cantidadUso: cantUso(l), importeFactura: l.costo,
+          presentacion:opcionesPresentacion(prod(l)).find(x => x.value === l.unidad)?.label,
+          loteCodigo:l.loteCodigo?.trim() || '', venceEn:l.venceEn || null })),
         margenesDetal: Object.fromEntries(lineas.filter(l => prod(l)?.tipo === 'reventa' &&
           margenProducto(prod(l)) != null && margenProducto(prod(l)) !== '')
           .map(l => [Number(l.productoId), margenProducto(prod(l))])),
@@ -568,12 +599,12 @@ function CompraForm({ productos, config, onCerrar }) {
           const propuesta = p?.tipo === 'reventa' && costoPromedioNuevo != null
             ? sugerirPrecioDetal(costoPromedioNuevo, 1, margenProducto(p)) : null
           return (
-            <div className="fila" key={i}>
+            <div className="subtabla" key={i}><div className="fila">
               <Selector label="Producto" valor={l.productoId} onCambio={(v) => setLinea(i, 'productoId', v)} vacio="Elegir…"
-                opciones={productos.filter(x => !x.archivado || x.id === Number(l.productoId)).map((x) => ({ value: x.id, label: x.nombre + (x.archivado ? ' (archivado)' : '') }))} />
+                opciones={productos.filter(x => !x.archivado || x.id === Number(l.productoId)).map((x) => ({ value: x.id, label: [x.nombre,x.variante].filter(Boolean).join(' · ') + (x.archivado ? ' (archivado)' : '') }))} />
               <Campo className="angosto" label="Cantidad" tipo="number" valor={l.cantidad} onCambio={(v) => setLinea(i, 'cantidad', v)} />
-              <Selector className="angosto" label="Unidad" valor={l.unidad} onCambio={(v) => setLinea(i, 'unidad', v)}
-                opciones={p && (n(p.factor) || 1) !== 1 ? [{ value: 'compra', label: p.unidadCompra }, { value: 'uso', label: p.unidadUso }] : [{ value: 'compra', label: p?.unidadUso ?? '—' }]} />
+              <Selector className="angosto" label="Presentación" valor={l.unidad} onCambio={(v) => setLinea(i, 'unidad', v)}
+                opciones={opcionesPresentacion(p)} />
               <Campo className="angosto" label={`Importe (${c.monedaFactura})`} inputMode="decimal"
                 valor={l.costo} onCambio={(v) => setLinea(i, 'costo', v)} />
               <div className="campo auto desglose" style={{ width: 150, textAlign: 'right' }}>
@@ -594,6 +625,10 @@ function CompraForm({ productos, config, onCerrar }) {
               <div className="campo auto"><button className="peligro mini" aria-label={`Quitar material ${i + 1}`}
                 disabled={lineas.length === 1} onClick={() => { setError(''); setLineas(lineas.filter((_, j) => j !== i)) }}>×</button></div>
             </div>
+            <div className="fila"><Campo label="Código de lote (opcional)" valor={l.loteCodigo || ''} onCambio={v => setLinea(i, 'loteCodigo', v)} placeholder="Según empaque o proveedor" />
+              <Campo label="Vence el (opcional)" tipo="date" valor={l.venceEn || ''} onCambio={v => setLinea(i, 'venceEn', v)} />
+              {p && <p className="ayuda">Se incorporan {num(cantidadLote)} {p.unidadUso} al costo promedio.</p>}
+            </div></div>
           )
         })}
         <button className="sec mini" onClick={() => setLineas([...lineas, { productoId: '', cantidad: null, unidad: 'compra', costo: null }])}>+ Material</button>

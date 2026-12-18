@@ -13,6 +13,7 @@ import { calcularCarritoReventa } from './lib/carrito-reventa.js'
 import { calcularMostrador } from './lib/mostrador.js'
 import { reservasProducto, proyectarUbicaciones, existenciasUbicadas, stockVentaNormal, UBICACIONES_CALIDAD } from './lib/control-inventario.js'
 import { reservasPedidos, faltantesParaPedido } from './lib/reservas-materiales.js'
+import { asignacionLotes } from './lib/lotes-inventario.js'
 import { calcularConversion, libroTesoreria } from './lib/tesoreria.js'
 import { facturasPorPagar } from './lib/proveedores-facturas.js'
 import { revisarRespaldo } from './lib/revisar-respaldo.js'
@@ -251,8 +252,10 @@ export async function cambiarArchivoProducto(productoId, archivar) {
   })
 }
 
-export async function registrarMovimiento({ productoId, tipo, cantidad, costoUnitario, fecha, referencia, nota, pedidoId, proveedorId, pagadoCon, origen, tasa, tasaDetalle, compra, apartadoId, ubicacionOrigen, ubicacionDestino, conteoId, correccionDe, loteCompraId, causaMerma, reclamoEstado, registradoEn = new Date().toISOString() }) {
+export async function registrarMovimiento({ productoId, tipo, cantidad, costoUnitario, fecha, referencia, nota, pedidoId, proveedorId, pagadoCon, origen, tasa, tasaDetalle, compra, apartadoId, ubicacionOrigen, ubicacionDestino, conteoId, correccionDe, loteCompraId, causaMerma, reclamoEstado, loteCodigo, venceEn, presentacion, registradoEn = new Date().toISOString() }) {
   if (fecha != null) validarFechaOperacion(fecha)
+  if (tipo === 'entrada' && venceEn) validarFechaOperacion(venceEn)
+  if (String(loteCodigo || '').length > 80) throw new Error('El código de lote no puede superar 80 caracteres.')
   return db.transaction('rw', db.productos, db.movimientos, db.config, db.pedidos, db.auditoria, async () => {
     const p = await db.productos.get(productoId)
     if (!p) throw new Error('Producto no encontrado')
@@ -279,6 +282,8 @@ export async function registrarMovimiento({ productoId, tipo, cantidad, costoUni
       throw new Error(`Este movimiento usaría unidades apartadas o comprometidas para pedidos de «${p.nombre}».`)
     const montoBs = compra ? compra.equivalenteBs : tipo === 'entrada'
       ? congelarConversion(Number(cantidad) * Number(costoUnitario), tasa, pagadoCon) : null
+    const lotesConsumidos = ['salida','merma'].includes(tipo)
+      ? asignacionLotes(await db.movimientos.where('productoId').equals(productoId).toArray(), Number(cantidad), loteCompraId).asignadas : null
     await db.productos.update(productoId, { stock: r.stock, costoPromedio: r.costoPromedio, existenciasPorUbicacion })
     return db.movimientos.add({
       productoId,
@@ -296,6 +301,9 @@ export async function registrarMovimiento({ productoId, tipo, cantidad, costoUni
       tasaDetalle: tasaDetalle ? structuredClone(tasaDetalle) : null,
       montoBs,
       ...(compra ? { compra } : {}),
+      ...(tipo === 'entrada' && (loteCodigo || venceEn || presentacion) ? { loteCodigo:loteCodigo || '', venceEn:venceEn || null,
+        presentacion:presentacion || null } : {}),
+      ...(lotesConsumidos ? { lotesConsumidos } : {}),
       origen: origen ?? null,
       ubicacionOrigen: ubicacionOrigen || null, ubicacionDestino: ubicacionDestino || null,
       conteoId: conteoId || null, correccionDe: correccionDe || null,
@@ -1007,6 +1015,9 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
     const proveedorDocumento = proveedorId ? await db.proveedores.get(Number(proveedorId)) : null
     if (documentoExterno?.tipo === 'factura' && !proveedorDocumento) throw new Error('El proveedor ya no existe.')
     for (const [i, l] of lineas.entries()) {
+      if (!Number.isFinite(Number(l.cantidadUso)) || !(Number(l.cantidadUso) > 0)) throw new Error('Revisa la cantidad de cada presentación.')
+      if (l.venceEn) validarFechaOperacion(l.venceEn)
+      if (String(l.loteCodigo || '').length > 80) throw new Error('El código de lote no puede superar 80 caracteres.')
       const compra = { ...calculo.lineas[i], facturaId, vencimiento:vencimiento || null,
         documentoExterno: documentoExterno?.tipo ? { tipo:documentoExterno.tipo,
           fecha:documentoExterno.fecha || fecha, numero:String(referencia || '').trim(),
@@ -1018,7 +1029,8 @@ export async function registrarCompra({ lineas, fecha, proveedorId, pagadoCon, r
         productoId: l.productoId, tipo: 'entrada', cantidad: l.cantidadUso,
         costoUnitario: compra.costoTotalUsd / l.cantidadUso,
         fecha, proveedorId, pagadoCon, referencia, nota, tasa, tasaDetalle: detalle,
-        compra,
+        compra, loteCodigo:String(l.loteCodigo || '').trim(), venceEn:l.venceEn || null,
+        presentacion:String(l.presentacion || '').trim(),
       })
       const producto = await db.productos.get(l.productoId)
       if (producto?.tipo === 'reventa' && Object.hasOwn(margenesDetal, l.productoId)) {
