@@ -4,7 +4,7 @@ import { useMemo } from 'react'
 import { db, ESTADOS_PEDIDO, codigoPedido, datosContables } from '../db.js'
 import { generarAsientos, estadoResultados } from '../lib/contabilidad.js'
 import { useConfig, useTasa, Avisos } from '../components/ui.jsx'
-import { bajoStock } from './Inventario.jsx'
+import { sugerenciasReposicion } from '../lib/reposicion-inventario.js'
 import { codigo, ESTADOS } from './Cotizaciones.jsx'
 import { n, saldoPedido, personas } from '../lib/calc.js'
 import { usd, num, fecha, hoy } from '../lib/format.js'
@@ -29,13 +29,14 @@ export default function Inicio() {
   const resMes = useMemo(() => (datosC ? estadoResultados(generarAsientos(datosC), datosC.config, hoy().slice(0, 8) + '01', hoy()) : null), [datosC])
   const cots = useLiveQuery(() => db.cotizaciones.orderBy('numero').reverse().toArray(), [], [])
   const movimientos = useLiveQuery(() => db.movimientos.toArray(), [], [])
+  const proveedores = useLiveQuery(() => db.proveedores.toArray(), [], [])
   const gastos = useLiveQuery(() => db.gastos.toArray(), [], [])
 
   const mes = hoy().slice(0, 7)
   const delMes = cots.filter((c) => c.fecha?.startsWith(mes))
   const aprobadasMes = delMes.filter((c) => c.estado === 'aprobada')
   const valorInv = productos.reduce((s, p) => s + Math.max(0, n(p.stock)) * n(p.costoPromedio), 0)
-  const bajos = productos.filter(bajoStock)
+  const bajos = sugerenciasReposicion(productos, movimientos, pedidos, config, proveedores, hoy()).map(s => s.producto)
   const facturasVencidas = facturasPorPagar(movimientos, gastos)
     .filter(f => f.saldo > .004 && f.vencimiento && f.vencimiento < hoy())
   const margenesBajos = alertasMargenReposicion(productos, movimientos, config.cotizacionesReposicion, config.margenReventaPct)

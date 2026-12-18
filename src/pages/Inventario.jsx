@@ -1,5 +1,5 @@
 import EditorRecortes from '../components/EditorRecortes.jsx'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, anotarAuditoria, cambiarArchivoProducto, registrarMovimiento, registrarCompra, registrarTrasladoInventario, registrarConteoInventario,
   corregirMovimientoInventario, corregirCantidadMovimiento, resolverReclamoMerma, clasificarDeterioro, TIPOS_PRODUCTO, UNIDADES } from '../db.js'
@@ -14,6 +14,7 @@ import { usd, bs, num, fecha, hoy } from '../lib/format.js'
 import { reservasProducto, existenciasUbicadas, diagnosticarInventario, UBICACION_BASE, CALIDAD_REVISAR, CALIDAD_REBAJA, stockVentaNormal } from '../lib/control-inventario.js'
 import { codigo39 } from '../lib/codigo-barras.js'
 import { disponibilidadMaterial } from '../lib/reservas-materiales.js'
+import { sugerenciasReposicion } from '../lib/reposicion-inventario.js'
 
 const opcionesTipo = Object.entries(TIPOS_PRODUCTO).map(([value, label]) => ({ value, label }))
 const opcionesUnidad = UNIDADES.map((u) => ({ value: u, label: u }))
@@ -45,6 +46,10 @@ export default function Inventario() {
   const [camara, setCamara] = useState(false)
   const movimientos = useLiveQuery(() => db.movimientos.toArray(), [], [])
   const pedidos = useLiveQuery(() => db.pedidos.toArray(), [], [])
+  const proveedores = useLiveQuery(() => db.proveedores.toArray(), [], [])
+  const sugeridas = useMemo(() => sugerenciasReposicion(productos, movimientos, pedidos, config, proveedores, hoy()),
+    [productos, movimientos, pedidos, config, proveedores])
+  const idsBajos = new Set(sugeridas.map(s => s.producto.id))
 
   const lineas = config.lineas || []
   const filtrados = productos.filter(
@@ -52,7 +57,7 @@ export default function Inventario() {
       (!!p.archivado === mostrarArchivados) &&
       (!buscar || (p.nombre + ' ' + (p.codigo || '')).toLowerCase().includes(buscar.toLowerCase())) &&
       (!tipo || p.tipo === tipo) &&
-      (!soloBajo || bajoStock(p)),
+      (!soloBajo || idsBajos.has(p.id)),
   )
   const valorTotal = productos.reduce((s, p) => s + Math.max(0, n(p.stock)) * n(p.costoPromedio), 0)
   const avisos = diagnosticarInventario(productos, movimientos, config.apartadosReventa)
@@ -70,6 +75,17 @@ export default function Inventario() {
           <button className="sec" onClick={() => setContando(true)} disabled={!productos.some(p => !p.archivado)}>Conteo físico</button>
           <button onClick={() => setEditando({ tipo: 'materia_prima', unidadCompra: 'unidad', unidadUso: 'unidad', factor: 1 })}>+ Nuevo producto</button>
         </div>
+      </div>
+
+      <div className="tarjeta">
+        <div className="encabezado"><div><h2>Compras sugeridas</h2><p className="ayuda">Agrupadas por último proveedor registrado. Se consideran unidades aptas, apartados y materiales comprometidos. La cobertura usa salidas de los últimos 30 días.</p></div>
+          <button className="sec" disabled={!productos.some(p => !p.archivado)} onClick={() => setComprando(true)}>Registrar compra</button></div>
+        <div className="tabla-scroll"><table><thead><tr><th>Proveedor / artículo</th><th className="num">Libre</th><th className="num">Cobertura</th><th className="num">Sugerido</th><th className="num">Último costo / estimado</th></tr></thead><tbody>
+          {sugeridas.map(s => <tr key={s.producto.id}><td><strong>{s.proveedor}</strong><div>{s.producto.nombre}</div><small>{s.umbral == null ? 'Alerta por cobertura de 7 días' : `Punto de reorden: ${num(s.umbral)} ${s.producto.unidadUso}`}</small></td>
+            <td className="num">{num(s.libre)} {s.producto.unidadUso}</td><td className="num">{s.cobertura == null ? 'Sin consumo reciente' : `${num(s.cobertura,1)} días`}</td>
+            <td className="num"><strong>{num(s.cantidad)} {s.producto.unidadUso}</strong></td><td className="num">{s.costo == null ? 'Sin compra con costo' : <>{usd(s.costo)} / {s.producto.unidadUso}<div className="desglose">≈ {usd(s.costo * s.cantidad)} · {fecha(s.fechaCosto)}</div></>}</td></tr>)}
+          {!sugeridas.length && <tr><td colSpan={5} className="vacio vacio-inventario">Sin compras urgentes según los mínimos y el consumo registrados.</td></tr>}
+        </tbody></table></div>
       </div>
 
       <div className="tarjeta">
@@ -109,7 +125,7 @@ export default function Inventario() {
                   <td><span className="etiqueta-tipo">{TIPOS_PRODUCTO[p.tipo]}</span></td>
                   <td className="num">
                     {num(p.stock)} {p.unidadUso}{' '}
-                    {bajoStock(p) && <span className="etiqueta-tipo bajo">bajo</span>}
+                    {idsBajos.has(p.id) && <span className="etiqueta-tipo bajo">reponer</span>}
                     {stockVentaNormal(p) < Number(p.stock) && <div className="pendiente">{num(stockVentaNormal(p))} aptas para venta normal · {num(Number(p.stock)-stockVentaNormal(p))} separadas por deterioro</div>}
                     {(() => { const reservado = reservasProducto(config.apartadosReventa, p.id, null, n(p.factor) || 1)
                       return reservado > 0 && <div className="desglose">{num(reservado)} apartadas · {num(n(p.stock) - reservado)} libres</div> })()}
@@ -169,6 +185,8 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
   async function guardar() {
     if (!p.nombre?.trim()) return alert('Escribe el nombre del producto.')
     if (!(n(p.factor) > 0)) return alert('El factor de conversión debe ser mayor que 0.')
+    if (p.puntoReorden !== '' && p.puntoReorden != null && (!Number.isFinite(Number(p.puntoReorden)) || Number(p.puntoReorden) < 0)) return alert('El punto de reorden debe ser cero o positivo.')
+    if (p.diasObjetivo !== '' && p.diasObjetivo != null && (!Number.isFinite(Number(p.diasObjetivo)) || Number(p.diasObjetivo) <= 0)) return alert('Los días de stock objetivo deben ser mayores que cero.')
     if (p.codigo?.trim()) {
       const otros = await db.productos.toArray()
       if (otros.some(x => x.id !== p.id && String(x.codigo || '').trim().toLowerCase() === p.codigo.trim().toLowerCase()))
@@ -232,6 +250,8 @@ function ProductoForm({ inicial, lineas, onCerrar }) {
       </div>
       <div className="fila">
         <Campo label={`Stock mínimo (${p.unidadUso})`} tipo="number" valor={p.stockMinimo} onCambio={(v) => set('stockMinimo', v)} />
+        <Campo label={`Punto de reorden (${p.unidadUso})`} tipo="number" valor={p.puntoReorden} onCambio={v => set('puntoReorden', v)} ayuda="Al llegar a esta cantidad libre, aparecerá en compras sugeridas." />
+        <Campo label="Días de stock objetivo" tipo="number" valor={p.diasObjetivo ?? 14} onCambio={v => set('diasObjetivo', v)} ayuda="Para calcular cuánto conviene comprar; por defecto 14 días." />
         {p.tipo === 'reventa' && <Campo label="Precio de venta ($)" tipo="number" valor={p.precioVenta} onCambio={(v) => set('precioVenta', v)} />}
       </div>
       {nuevo && (
